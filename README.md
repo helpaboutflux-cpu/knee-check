@@ -159,7 +159,7 @@ knee-check/
 │  ├─ build_snapshot.py    # GenRank API v2 수집 + AI 근거 + 반전 점수
 │  ├─ make_og.py · test_unit.mjs · qa_live.py
 ├─ docs/screenshots/       # 실제 라이브 스크린샷 12장
-├─ _upload/genrank_desc.txt
+├─ _upload/genrank_desc.txt   # GenRank 제출용 문구 초안 (1,742자 ≤ 2,000자, 로컬 전용 · git 제외)
 ├─ wrangler.toml · package.json · LICENSE (MIT)
 ```
 
