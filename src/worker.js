@@ -1,0 +1,140 @@
+// 무릎 괜찮아요? (KneeCheck) — Cloudflare Worker: SSR pages + JSON API + GenRank freshness.
+// Worker: knee-check · https://knee-check.helpaboutflux.workers.dev
+import snapshot from "./snapshot.json";
+import { checkFreshness } from "./lib/genrank.js";
+import {
+  VERSION, renderHome, renderCourses, renderCourse, renderCompare, renderMethodology,
+  renderSaved, renderNotFound, renderRobots, renderSitemap, courseUrl,
+} from "./lib/render.js";
+
+const HTML_HEADERS = {
+  "Content-Type": "text/html; charset=utf-8",
+  "Cache-Control": "public, max-age=0, s-maxage=300, stale-while-revalidate=86400",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "X-Frame-Options": "SAMEORIGIN",
+};
+
+const JSON_HEADERS = {
+  "Content-Type": "application/json; charset=utf-8",
+  "Cache-Control": "public, max-age=60, s-maxage=300",
+  "X-Content-Type-Options": "nosniff",
+};
+
+function html(body, status = 200) {
+  return new Response(body, { status, headers: HTML_HEADERS });
+}
+
+function json(obj, status = 200, extra = {}) {
+  return new Response(JSON.stringify(obj), { status, headers: { ...JSON_HEADERS, ...extra } });
+}
+
+function siteBase(env, request) {
+  return (env && env.SITE_BASE) || new URL(request.url).origin;
+}
+
+function bySlug(slug) {
+  return snapshot.courses.find((c) => c.slug === slug);
+}
+
+function pickCourses(slugsParam) {
+  if (!slugsParam) return [];
+  return [...new Set(String(slugsParam).split(",").map((s) => s.trim()).filter(Boolean))]
+    .map((s) => bySlug(s)).filter(Boolean).slice(0, 3);
+}
+
+function slimCourse(c) {
+  return {
+    slug: c.slug, name: c.name, region: c.region, entity: c.entity, rank: c.rank,
+    max_down_pct: c.max_down_pct, angle_deg: Math.round(Math.atan(c.max_down_pct / 100) * 180 / Math.PI * 10) / 10,
+    avg_grade_pct: c.avg_grade_pct, gain_m: c.gain_m, dist_km: c.dist_km, knee_load_ratio: c.knee_load_ratio,
+    risk: c.risk, reversal_score: c.reversal_score, ease_level: c.ease_level, rt_min: c.rt_min,
+    steep_from_km: c.steep_from_km, steep_to_km: c.steep_to_km, window_m: c.window_m,
+    url: courseUrl(c.slug), genrank_url: `https://www.genrank.com/ko-kr/e/${encodeURIComponent(c.entity_slug || c.entity)}`,
+  };
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, "") || "/";
+    const method = request.method.toUpperCase();
+    const base = siteBase(env, request);
+
+    if (method !== "GET" && method !== "HEAD") {
+      return new Response("Method Not Allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
+    }
+
+    // Lightweight API surface
+    if (path.startsWith("/api/")) {
+      if (path === "/api/health") {
+        return json({
+          ok: true, app: "knee-check", version: VERSION, courses: snapshot.courses.length,
+          week_start: snapshot.meta.week_start, week_label: snapshot.meta.week_label,
+          methodology_version: snapshot.meta.methodology_version,
+          snapshot_generated_at: snapshot.meta.generated_at,
+          api_key_configured: !!(env && env.GENRANK_API_KEY),
+          site_base: base,
+        });
+      }
+      if (path === "/api/freshness") {
+        const fresh = await checkFreshness(env, snapshot.meta, ctx);
+        return json({ ...fresh, checked_at: new Date().toISOString() });
+      }
+      if (path === "/api/courses") {
+        return json({ week_label: snapshot.meta.week_label, count: snapshot.courses.length, courses: snapshot.courses.map(slimCourse) });
+      }
+      const m = path.match(/^\/api\/course\/([^/]+)$/);
+      if (m) {
+        const c = bySlug(decodeURIComponent(m[1]));
+        if (!c) return json({ error: "not_found" }, 404);
+        return json({ ...slimCourse(c), entity_desc: c.entity_desc, profile: c.profile, quotes: c.quotes, qstats: c.qstats, citations: c.citations, ease: c.ease });
+      }
+      return json({ error: "not_found" }, 404);
+    }
+
+    if (path === "/robots.txt") {
+      return new Response(renderRobots(base), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "public, max-age=3600" } });
+    }
+    if (path === "/sitemap.xml") {
+      return new Response(renderSitemap(snapshot, base), { headers: { "Content-Type": "application/xml; charset=utf-8", "Cache-Control": "public, max-age=3600" } });
+    }
+
+    // Freshness is checked once an hour per isolate / colo (memory → Cache API → GenRank /runs)
+    let fresh = null;
+    try {
+      fresh = await checkFreshness(env, snapshot.meta, ctx);
+    } catch { fresh = null; }
+
+    if (path === "/") {
+      return html(renderHome(snapshot, fresh, base));
+    }
+    if (path === "/courses") {
+      const q = url.searchParams.get("q") || "";
+      return html(renderCourses(snapshot, fresh, base, q));
+    }
+    if (path === "/methodology") {
+      return html(renderMethodology(snapshot, fresh, base));
+    }
+    if (path === "/saved") {
+      return html(renderSaved(snapshot, fresh, base));
+    }
+    if (path === "/compare") {
+      const slugs = pickCourses(url.searchParams.get("c"));
+      return html(renderCompare(snapshot, fresh, base, slugs.map((c) => c.slug)));
+    }
+    const cm = path.match(/^\/course\/([^/]+)$/);
+    if (cm) {
+      const c = bySlug(decodeURIComponent(cm[1]));
+      if (!c) return html(renderNotFound(snapshot, fresh, base), 404);
+      return html(renderCourse(snapshot, c, fresh, base, snapshot.courses));
+    }
+
+    // Anything else: let static assets answer when present (e.g. /og/*.png), else 404 page
+    if (env && env.ASSETS && /\.[a-z0-9]+$/i.test(path)) {
+      const assetRes = await env.ASSETS.fetch(request);
+      if (assetRes.status !== 404) return assetRes;
+    }
+    return html(renderNotFound(snapshot, fresh, base), 404);
+  },
+};

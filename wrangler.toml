@@ -1,0 +1,14 @@
+name = "knee-check"
+main = "src/worker.js"
+compatibility_date = "2026-05-03"
+workers_dev = true
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+[vars]
+SITE_BASE = "https://knee-check.helpaboutflux.workers.dev"
+
+# GENRANK_API_KEY 는 `wrangler secret put GENRANK_API_KEY` 로만 주입합니다.
+# (.dev.vars.example 에는 빈 값만. 소스·스냅샷·브라우저 번들·응답 어디에도 키 값이 들어가지 않습니다.)

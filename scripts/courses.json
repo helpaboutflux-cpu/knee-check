@@ -1,0 +1,583 @@
+{
+ "_comment": "무릎 괜찮아요? 코스 카탈로그. start/end는 OpenStreetMap(Nominatim·Overpass)에서 확인한 실제 들머리·정상 좌표이며, build_geometry.py가 OSM 보행로 그래프 최단 경로 + Open-Meteo Elevation(DEM)으로 실제 경로·고도 단면을 만든다.",
+ "courses": [
+  {
+   "slug": "achasan",
+   "name": "아차산 생태공원 코스",
+   "short": "아차산",
+   "entity": "아차산",
+   "category": "places-travel-mountains",
+   "region": "서울 광진·구리",
+   "start_name": "아차산역",
+   "start": [
+    37.5511,
+    127.0901
+   ],
+   "end_name": "아차산 정상",
+   "end": [
+    37.56684,
+    127.10274
+   ]
+  },
+  {
+   "slug": "achasan-yongmasan",
+   "name": "아차산·용마산 연계 코스",
+   "short": "아차산·용마산",
+   "entity": "아차산 · 용마산 연계 코스",
+   "category": "places-travel-mountains",
+   "region": "서울 광진·중랑",
+   "start_name": "아차산역",
+   "start": [
+    37.5511,
+    127.0901
+   ],
+   "end_name": "용마산 정상",
+   "end": [
+    37.57117,
+    127.09571
+   ]
+  },
+  {
+   "slug": "inwangsan",
+   "name": "인왕산 성곽 코스",
+   "short": "인왕산",
+   "entity": "인왕산",
+   "category": "places-travel-mountains",
+   "region": "서울 종로",
+   "start_name": "경복궁역",
+   "start": [
+    37.57717,
+    126.97242
+   ],
+   "end_name": "인왕산 정상",
+   "end": [
+    37.585,
+    126.95788
+   ]
+  },
+  {
+   "slug": "namsan",
+   "name": "남산 서울타워 코스",
+   "short": "남산",
+   "entity": "남산",
+   "category": "places-travel-mountains",
+   "region": "서울 중구",
+   "start_name": "백범광장",
+   "start": [
+    37.55573,
+    126.97997
+   ],
+   "end_name": "N서울타워",
+   "end": [
+    37.55127,
+    126.98828
+   ]
+  },
+  {
+   "slug": "bukhansan-dulle1",
+   "name": "북한산 둘레길 1구간 소나무숲길",
+   "short": "북한산 둘레길 1구간",
+   "entity": "북한산 둘레길 1구간 (소나무숲길)",
+   "category": "places-travel-mountains",
+   "region": "서울 강북",
+   "start_name": "소나무숲길 남측 들머리",
+   "start": [
+    37.65161,
+    127.01181
+   ],
+   "end_name": "소나무숲길 북측 종점",
+   "end": [
+    37.66404,
+    127.01204
+   ],
+   "oneway": true
+  },
+  {
+   "slug": "bukhansan-baegundae",
+   "name": "북한산 백운대 코스",
+   "short": "북한산 백운대",
+   "entity": "북한산 백운대",
+   "category": "places-travel-mountains",
+   "region": "서울 강북·은평",
+   "start_name": "북한산성탐방지원센터",
+   "start": [
+    37.65508,
+    126.94956
+   ],
+   "end_name": "백운대",
+   "end": [
+    37.65863,
+    126.978
+   ]
+  },
+  {
+   "slug": "dobongsan",
+   "name": "도봉산 자운봉 코스",
+   "short": "도봉산",
+   "entity": "도봉산",
+   "category": "places-travel-mountains",
+   "region": "서울 도봉·경기 의정부",
+   "start_name": "도봉산역",
+   "start": [
+    37.68919,
+    127.04657
+   ],
+   "end_name": "자운봉",
+   "end": [
+    37.69881,
+    127.01555
+   ]
+  },
+  {
+   "slug": "suraksan",
+   "name": "수락산 정상 코스",
+   "short": "수락산",
+   "entity": "수락산",
+   "category": "places-travel-mountains",
+   "region": "서울 노원·경기 남양주",
+   "start_name": "수락산역",
+   "start": [
+    37.67827,
+    127.05534
+   ],
+   "end_name": "수락산 정상",
+   "end": [
+    37.69926,
+    127.08134
+   ]
+  },
+  {
+   "slug": "gwanaksan",
+   "name": "관악산 연주대 코스",
+   "short": "관악산",
+   "entity": "관악산",
+   "category": "places-travel-mountains",
+   "region": "서울 관악·과천",
+   "start_name": "서울대입구역",
+   "start": [
+    37.48087,
+    126.95332
+   ],
+   "end_name": "연주대",
+   "end": [
+    37.44483,
+    126.96466
+   ]
+  },
+  {
+   "slug": "cheonggyesan",
+   "name": "청계산 매봉 코스",
+   "short": "청계산 매봉",
+   "entity": "청계산 '매봉' 코스",
+   "category": "places-travel-mountains",
+   "region": "서울 서초·경기 성남",
+   "start_name": "청계산입구역",
+   "start": [
+    37.44891,
+    127.05536
+   ],
+   "end_name": "매봉",
+   "end": [
+    37.42802,
+    127.04364
+   ]
+  },
+  {
+   "slug": "buramsan",
+   "name": "불암산 정상 코스",
+   "short": "불암산",
+   "entity": "불암산",
+   "category": "places-travel-mountains",
+   "region": "서울 노원·경기 남양주",
+   "start_name": "불암산역",
+   "start": [
+    37.6701,
+    127.07892
+   ],
+   "end_name": "불암산",
+   "end": [
+    37.66365,
+    127.09524
+   ]
+  },
+  {
+   "slug": "hallasan-seongpanak",
+   "name": "한라산 성판악 코스",
+   "short": "성판악 코스",
+   "entity": "성판악 코스",
+   "category": "places-travel-mountains",
+   "region": "제주 서귀포",
+   "start_name": "성판악탐방안내소",
+   "start": [
+    33.38497,
+    126.61914
+   ],
+   "end_name": "백록담(동능 정상)",
+   "end": [
+    33.36094,
+    126.53568
+   ]
+  },
+  {
+   "slug": "hallasan-yeongsil",
+   "name": "한라산 영실 코스",
+   "short": "영실 코스",
+   "entity": "한라산 영실코스",
+   "category": "places-travel-mountains",
+   "region": "제주 서귀포",
+   "start_name": "영실매표소",
+   "start": [
+    33.34025,
+    126.48022
+   ],
+   "end_name": "윗세오름",
+   "end": [
+    33.36073,
+    126.52103
+   ]
+  },
+  {
+   "slug": "gyeryongsan-sutonggol",
+   "name": "계룡산 수통골 코스",
+   "short": "계룡산 수통골",
+   "entity": "계룡산 수통골 코스",
+   "category": "places-travel-mountains",
+   "region": "대전 유성",
+   "start_name": "수통골 주차장",
+   "start": [
+    36.34538,
+    127.29015
+   ],
+   "end_name": "관음봉",
+   "end": [
+    36.35201,
+    127.20035
+   ]
+  },
+  {
+   "slug": "juwangsan-yongchu",
+   "name": "주왕산 용추폭포 코스",
+   "short": "주왕산 용추폭포",
+   "entity": "주왕산 용추폭포 코스",
+   "category": "places-travel-mountains",
+   "region": "경북 청송",
+   "start_name": "주왕산탐방안내소",
+   "start": [
+    36.39107,
+    129.14216
+   ],
+   "end_name": "용추폭포",
+   "end": [
+    36.39993,
+    129.16453
+   ]
+  },
+  {
+   "slug": "seoraksan-ulsanbawi",
+   "name": "설악산 울산바위 코스",
+   "short": "설악산 울산바위",
+   "entity": "울산바위 코스",
+   "category": "places-travel-mountains",
+   "region": "강원 속초",
+   "start_name": "설악동탐방지원센터",
+   "start": [
+    38.1728,
+    128.4928
+   ],
+   "end_name": "울산바위",
+   "end": [
+    38.19426,
+    128.47454
+   ]
+  },
+  {
+   "slug": "seoraksan-daecheongbong",
+   "name": "설악산 대청봉 (한계령 코스)",
+   "short": "설악산 대청봉",
+   "entity": "대청봉",
+   "category": "places-travel-mountains",
+   "region": "강원 양양·인제",
+   "start_name": "한계령휴게소",
+   "start": [
+    38.09739,
+    128.40655
+   ],
+   "end_name": "대청봉",
+   "end": [
+    38.11917,
+    128.46531
+   ]
+  },
+  {
+   "slug": "deogyusan-hyangjeokbong",
+   "name": "덕유산 설천봉~향적봉",
+   "short": "덕유산 향적봉",
+   "entity": "설천봉~향적봉 구간",
+   "category": "places-travel-mountains",
+   "region": "전북 무주·경남 거창",
+   "start_name": "설천봉",
+   "start": [
+    35.86558,
+    127.74351
+   ],
+   "end_name": "향적봉",
+   "end": [
+    35.86001,
+    127.74652
+   ]
+  },
+  {
+   "slug": "taebaeksan",
+   "name": "태백산 천제단 코스",
+   "short": "태백산",
+   "entity": "태백산",
+   "category": "places-travel-mountains",
+   "region": "강원 태백·영주",
+   "start_name": "당골광장",
+   "start": [
+    37.1158,
+    128.94924
+   ],
+   "end_name": "천제단",
+   "end": [
+    37.09639,
+    128.91655
+   ]
+  },
+  {
+   "slug": "sobaeksan-birobong",
+   "name": "소백산 비로봉 (희방사 코스)",
+   "short": "소백산 비로봉",
+   "entity": "소백산",
+   "category": "places-travel-mountains",
+   "region": "경북 영주·충북 단양",
+   "start_name": "희방사",
+   "start": [
+    36.91984,
+    128.45712
+   ],
+   "end_name": "비로봉",
+   "end": [
+    36.95749,
+    128.4849
+   ]
+  },
+  {
+   "slug": "gyebangsan",
+   "name": "계방산 운두령 코스",
+   "short": "계방산",
+   "entity": "계방산",
+   "category": "places-travel-mountains",
+   "region": "강원 평창·홍천",
+   "start_name": "운두령",
+   "start": [
+    37.70747,
+    128.44461
+   ],
+   "end_name": "계방산 정상",
+   "end": [
+    37.72834,
+    128.4655
+   ]
+  },
+  {
+   "slug": "seonjaryeong",
+   "name": "선자령 바람길",
+   "short": "선자령",
+   "entity": "선자령",
+   "category": "places-travel-mountains",
+   "region": "강원 평창·강릉",
+   "start_name": "대관령",
+   "start": [
+    37.68712,
+    128.76041
+   ],
+   "end_name": "선자령",
+   "end": [
+    37.72242,
+    128.74516
+   ]
+  },
+  {
+   "slug": "hambaeksan",
+   "name": "함백산 만항재 코스",
+   "short": "함백산",
+   "entity": "함백산",
+   "category": "places-travel-mountains",
+   "region": "강원 정선·태백",
+   "start_name": "만항재",
+   "start": [
+    37.14849,
+    128.89931
+   ],
+   "end_name": "함백산 정상",
+   "end": [
+    37.16116,
+    128.9176
+   ]
+  },
+  {
+   "slug": "naejangsan",
+   "name": "내장산 망해봉 코스",
+   "short": "내장산",
+   "entity": "내장산",
+   "category": "places-travel-mountains",
+   "region": "전북 정읍",
+   "start_name": "내장사",
+   "start": [
+    35.48974,
+    126.90198
+   ],
+   "end_name": "망해봉",
+   "end": [
+    35.49782,
+    126.87945
+   ]
+  },
+  {
+   "slug": "odaesan-seonjaegil",
+   "name": "오대산 선재길",
+   "short": "오대산 선재길",
+   "entity": "오대산 선재길",
+   "category": "places-travel-mountains",
+   "region": "강원 평창",
+   "start_name": "월정사",
+   "start": [
+    37.73194,
+    128.59199
+   ],
+   "end_name": "상원사",
+   "end": [
+    37.78637,
+    128.56396
+   ],
+   "oneway": true
+  },
+  {
+   "slug": "chiaksan-birobong",
+   "name": "치악산 구룡사·비로봉",
+   "short": "치악산 비로봉",
+   "entity": "치악산",
+   "category": "places-travel-mountains",
+   "region": "강원 원주",
+   "start_name": "구룡사",
+   "start": [
+    37.3997,
+    128.04966
+   ],
+   "end_name": "치악산(비로봉)",
+   "end": [
+    37.36515,
+    128.05563
+   ]
+  },
+  {
+   "slug": "woraksan-yeongbong",
+   "name": "월악산 영봉 코스",
+   "short": "월악산 영봉",
+   "entity": "월악산 국립공원",
+   "category": "places-travel-parks",
+   "region": "충북 제천·단양",
+   "start_name": "송계탐방지원센터",
+   "start": [
+    36.88624,
+    128.07828
+   ],
+   "end_name": "월악산 영봉",
+   "end": [
+    36.88608,
+    128.10584
+   ]
+  },
+  {
+   "slug": "songnisan-munjangdae",
+   "name": "속리산 문장대 코스",
+   "short": "속리산 문장대",
+   "entity": "속리산",
+   "category": "places-travel-mountains",
+   "region": "충북 보은·경북 상주",
+   "start_name": "법주사",
+   "start": [
+    36.54382,
+    127.83497
+   ],
+   "end_name": "문장대",
+   "end": [
+    36.56784,
+    127.86218
+   ]
+  },
+  {
+   "slug": "mudeungsan",
+   "name": "무등산 서석대 코스",
+   "short": "무등산",
+   "entity": "무등산",
+   "category": "places-travel-mountains",
+   "region": "광주·전남 화순",
+   "start_name": "증심사",
+   "start": [
+    35.12885,
+    126.96955
+   ],
+   "end_name": "서석대",
+   "end": [
+    35.12126,
+    127.00149
+   ]
+  },
+  {
+   "slug": "palgongsan-gatbawi",
+   "name": "팔공산 갓바위 코스",
+   "short": "팔공산 갓바위",
+   "entity": "팔공산",
+   "category": "places-travel-mountains",
+   "region": "대구·경북 경산",
+   "start_name": "갓바위 주차장",
+   "start": [
+    35.9856,
+    128.74889
+   ],
+   "end_name": "갓바위(관봉)",
+   "end": [
+    35.98158,
+    128.73637
+   ]
+  },
+  {
+   "slug": "manisan-chamseongdan",
+   "name": "마니산 참성단 코스",
+   "short": "마니산",
+   "entity": "마니산",
+   "category": "places-travel-mountains",
+   "region": "인천 강화",
+   "start_name": "마니산입구",
+   "start": [
+    37.63388,
+    126.42274
+   ],
+   "end_name": "참성단",
+   "end": [
+    37.61554,
+    126.42981
+   ]
+  },
+  {
+   "slug": "namhansanseong",
+   "name": "남한산성 수어장대 코스",
+   "short": "남한산성",
+   "entity": "남한산성",
+   "category": "places-travel-mountains",
+   "region": "경기 광주·성남",
+   "start_name": "남한산성입구",
+   "start": [
+    37.45155,
+    127.15981
+   ],
+   "end_name": "수어장대",
+   "end": [
+    37.47985,
+    127.1766
+   ]
+  }
+ ]
+}
