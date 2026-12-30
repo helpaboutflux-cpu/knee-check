@@ -6,7 +6,7 @@ import { LEVEL_SYSTEM, LEVEL_RULES, FEEL_OPTS, FEEL_LABEL, courseTier, levelInfo
 export const APP_NAME = "Slope";
 export const APP_NAME_KO = "슬로프";
 export const APP_TAGLINE = "AI 추천 산 · 실제 내리막 경사 실측";
-export const VERSION = "1.2.0";
+export const VERSION = "1.2.1";
 
 // Menu order: 내 레벨 → 코스 탐색 → 내 무릎 맞춤 → 비교 → 경사 체험관 (경사 체험관 is ALWAYS last)
 export const NAV = [
@@ -91,6 +91,18 @@ export function gradeLabel(course) {
 
 export function courseUrl(slug) { return `/course/${encodeURIComponent(slug)}`; }
 
+// Real, public GenRank.com pages (same URLs the detail page cites). Used wherever data is shown.
+export const GENRANK_WEB = "https://www.genrank.com/ko-kr";
+export const GENRANK_CATEGORY_URL = `${GENRANK_WEB}/c/places-travel-mountains`;
+export function genrankEntityUrl(c) { return `${GENRANK_WEB}/e/${encodeURIComponent(c.entity_slug || c.entity)}`; }
+export function genrankQuestionUrl(slug) { return `${GENRANK_WEB}/q/${encodeURIComponent(slug)}`; }
+export function genrankQuestionLinks(meta) {
+  return (meta.questions || []).map((q) => `<a href="${esc(genrankQuestionUrl(q.slug))}" target="_blank" rel="noopener">${esc(q.text)}</a>`).join(" · ");
+}
+export function genrankEntityLink(c, label) {
+  return `<a href="${esc(genrankEntityUrl(c))}" target="_blank" rel="noopener">${esc(label || `${c.entity} GenRank 원문`)}</a>`;
+}
+
 function downStr(d) {
   const v = Number(d) || 0;
   return v < 0.05 ? "0.0%" : `−${fmt(v)}%`;
@@ -156,7 +168,8 @@ export function clientData(snapshot, base, weather = null) {
       const w = weatherFor(weather, c.slug);
       return {
         slug: c.slug, name: c.name, short: c.short, region: c.region, entity: c.entity,
-        rank: c.rank, total: c.total, score: c.score, desc: c.entity_desc,
+        rank: c.rank, total: c.total, score: c.score, desc: c.entity_desc, gr: genrankEntityUrl(c),
+        week: snapshot.meta.week_label,
         down: c.max_down_pct, avg: c.avg_grade_pct, gain: c.gain_m, loss: c.loss_m, dist: c.dist_km,
         minE: c.min_ele_m, maxE: c.max_ele_m, ratio: c.knee_load_ratio, risk: c.risk,
         rev: c.reversal_score, ease: c.ease_level, rt: c.rt_min, oneway: c.oneway,
@@ -217,7 +230,7 @@ ${noindex ? '<meta name="robots" content="noindex">' : '<meta name="robots" cont
 <meta name="theme-color" content="#FFFFFF">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="/vendor/fonts/PretendardVariable.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/styles.css?v=14">
+<link rel="stylesheet" href="/styles.css?v=17">
 ${ld}
 </head>
 <body class="page-${esc(page)}">
@@ -229,7 +242,7 @@ ${content}
 </main>
 ${footer(snapshot, freshLine)}
 ${scriptData ? `<script type="application/json" id="slope-data">${scriptData}</script>` : ""}
-<script src="/app.js?v=14" defer></script>
+<script src="/app.js?v=17" defer></script>
 </body>
 </html>`;
 }
@@ -307,7 +320,7 @@ function wxExcludedBlock(courses, weather, id) {
   </div>`;
 }
 
-export function courseCard(c, wx = null) {
+export function courseCard(c, wx = null, week = "") {
   const down = Number(c.max_down_pct);
   const cls = classOf(down);
   const hot = cls.key !== "safe";
@@ -330,7 +343,7 @@ export function courseCard(c, wx = null) {
       <div class="ccard-ratio"><dt>무릎 하중</dt><dd>${fmt(c.knee_load_ratio)}배</dd></div>
     </dl>
     <div class="ccard-foot">
-      <span class="ccard-rank">GenRank ${c.rank}위</span>
+      <span class="ccard-rank"><a href="${esc(genrankEntityUrl(c))}" target="_blank" rel="noopener" title="${esc(c.entity)} GenRank.com 원문">GenRank ${c.rank}위</a>${week ? `<span class="ccard-week"> · ${esc(week)}</span>` : ""}</span>
       <button type="button" class="icon-btn js-save" data-slug="${esc(c.slug)}" aria-label="${esc(c.name)} 저장" title="저장" aria-pressed="false">${ICONS.bookmark}</button>
       <button type="button" class="icon-btn js-compare" data-slug="${esc(c.slug)}" aria-label="${esc(c.name)} 비교에 담기" title="비교에 담기" aria-pressed="false">${ICONS.compare}</button>
     </div>
@@ -378,7 +391,7 @@ export function renderHome(snapshot, fresh, base, weather = null) {
     },
   ];
 
-  const cards = rec.map((c) => courseCard(c, weatherFor(weather, c.slug))).join("\n");
+  const cards = rec.map((c) => courseCard(c, weatherFor(weather, c.slug), meta.week_label)).join("\n");
   const statusLine = wxOn
     ? `${vis.length}개 코스 표시 · 날씨 제외 ${exList.length} · 무릎 안전 ${nSafe} · 주의 필요 ${nCare} · 도전 ${nHard}`
     : `${courses.length}개 코스 · 무릎 안전 ${nSafe} · 주의 필요 ${nCare} · 도전 ${nHard}`;
@@ -389,11 +402,12 @@ export function renderHome(snapshot, fresh, base, weather = null) {
     <div class="hero-copy">
       <p class="hero-badge"><i aria-hidden="true"></i>내리막 경사 실측 검증 서비스</p>
       <h1>AI가 가볍다고 한 산,<br>실제 내리막 각도는?</h1>
-      <p class="hero-lead">다녀온 산으로 내 산행 레벨을 정하고, 실제 경사와 비·젖은 길을 뺀 코스로 내 무릎에 맞는 안전한 하산을 찾아보세요.</p>
+      <p class="hero-lead">등산 나서기 전 주말 아침, 다녀온 산으로 내 산행 레벨을 정하고 — 오늘 내 무릎과 날씨로 비·젖은 산을 뺀, 실제 내리막 경사가 무리 없는 산을 찾아보세요.</p>
       <div class="hero-cta">
         <a class="btn btn-primary btn-lg" href="/level">내 레벨 측정하기</a>
         <a class="btn btn-outline btn-lg" href="/courses">코스 찾기</a>
       </div>
+      <p class="hero-flow">오늘 내 무릎·날씨로 갈 수 있는 산: <a href="#courses">추천 코스</a> → <a href="${courseUrl(hook.slug)}">코스 상세</a>에서 <strong>다녀왔어요</strong> → <a href="/compare">비교</a> · <a href="#wx-excluded">날씨 제외 확인</a></p>
       <dl class="hero-stats">
         <div><dt>${courses.length} 코스</dt><dd>검증 완료 코스</dd></div>
         <div><dt>실측 고도</dt><dd>SRTM 30m 경사도 측정</dd></div>
@@ -448,9 +462,12 @@ export function renderHome(snapshot, fresh, base, weather = null) {
     <button type="button" class="wx-toggle${wxOn ? " is-on" : ""}" id="wx-toggle" aria-pressed="${wxOn ? "true" : "false"}" title="현재 비/눈 또는 최근 48시간 누적 강수 2.0mm 이상인 코스를 추천에서 제외"><i aria-hidden="true"></i>비·젖은 길 제외</button>
   </div>
   <p class="wx-note" id="wx-note">${esc(weatherSummaryText(weather))}</p>
+  <p class="flow-line" id="next-flow">다음 행동: 마음에 드는 산을 누르면 <a href="${courseUrl(hook.slug)}">코스 상세</a> — 상세에서 <strong>다녀왔어요</strong>를 누르면 내 레벨에 기록되고, <a href="/compare">비교</a>에 담아 나란히 볼 수 있어요. 날씨로 빠진 산은 <a href="#wx-excluded">아래 날씨 제외 목록</a>에서 확인하세요.</p>
+  <p class="revisit-line" id="revisit-reason">재방문: 날씨는 30분마다 다시 불러오고, GenRank 측정 주는 매주 월·목 06:00(KST) 자동 확인해요 — 다시 오면 오늘 기준 추천이 달라져 있어요.</p>
   <div class="course-grid" id="course-grid">
 ${cards}
   </div>
+  <div class="empty-state" id="filter-empty" hidden><h2>표시할 코스가 없어요</h2><p id="filter-empty-text"></p></div>
   ${wxExcludedBlock(courses, weather, "wx-excluded")}
 </section>
 
@@ -485,6 +502,7 @@ ${cards}
       <h2>AI 추천은 GenRank에서, 경사는 실제 지형에서, 날씨는 Open-Meteo에서</h2>
       <p>AI 추천 순위·응답 원문·인용 출처는 <a href="https://www.genrank.com/ko-kr/c/places-travel-mountains" target="_blank" rel="noopener">GenRank.com API v2</a>의 <strong>${esc(meta.week_label)}</strong> 측정 결과 그대로입니다. 경사 프로필은 각 코스의 실제 들머리→정상 보행로(OpenStreetMap)를 따라 SRTM 30m 고도를 샘플링해 계산했습니다. 가짜 수치나 임의 보정은 없습니다.</p>
       <p class="how-links"><a href="/methodology">데이터 출처·공식·한계 자세히 보기 ${ICONS.arrow}</a></p>
+      <p class="how-q">GenRank 질문 원문: ${genrankQuestionLinks(meta)} · <a href="${GENRANK_CATEGORY_URL}" target="_blank" rel="noopener">산 및 등산로 ${esc(meta.categories["places-travel-mountains"].total)}곳 순위</a></p>
     </div>
     <ul class="how-list">
       <li><strong>GenRank API v2</strong><span>산 및 등산로 ${esc(meta.categories["places-travel-mountains"].total)}곳 순위 · 질문 ${meta.questions.length}개 × AI ${meta.model_names.length}곳 응답 원문 <em>(${esc(meta.week_label)})</em></span></li>
@@ -514,7 +532,7 @@ export function renderCourses(snapshot, fresh, base, query = "", weather = null)
   const qn = q.replace(/\s+/g, "").toLowerCase();
   const list = qn ? snapshot.courses.filter((c) => [c.name, c.short, c.region, c.entity, c.start_name, c.end_name, c.entity_desc].join(" ").replace(/\s+/g, "").toLowerCase().includes(qn)) : snapshot.courses;
   const sorted = sortedRecommended(list);
-  const cards = sorted.map((c) => courseCard(c, weatherFor(weather, c.slug))).join("\n");
+  const cards = sorted.map((c) => courseCard(c, weatherFor(weather, c.slug), meta.week_label)).join("\n");
   const canonical = absUrl(base, "/courses");
   const title = `코스 탐색 — 등산 코스 ${snapshot.courses.length}곳 최대 내리막 경사·무릎 하중 | ${APP_NAME}`;
   const description = `AI가 추천한 한국 산·등산로 ${snapshot.courses.length}곳의 실제 최대 내리막 경사, 누적 상승, 무릎 하중을 한 화면에서 비교하세요. ${meta.week_label} GenRank 측정 기준.`;
@@ -527,6 +545,7 @@ export function renderCourses(snapshot, fresh, base, query = "", weather = null)
   <p class="eyebrow"><a href="/">홈</a> / 코스 탐색</p>
   <h1>등산 코스 ${snapshot.courses.length}곳, 하산 경사부터 보세요</h1>
   <p class="lead">AI가 ‘가볍다’고 말한 순간과 실제 내리막 경사가 얼마나 다른지, 코스마다의 고도·경사 프로필과 무릎 하중과 함께 비교합니다.</p>
+  <p class="src-line">출처: GenRank.com API v2 <strong>${esc(meta.week_label)}</strong> 측정 · <a href="${GENRANK_CATEGORY_URL}" target="_blank" rel="noopener">산 및 등산로 ${esc(meta.categories["places-travel-mountains"].total)}곳 순위</a> · 질문 원문: ${genrankQuestionLinks(meta)}</p>
   <form class="search search-big" action="/courses" method="get" role="search">
     <span class="search-ic">${ICONS.search}</span>
     <input type="search" name="q" value="${esc(q)}" placeholder="산 이름 또는 코스 검색 (예: 인왕산, 성판악)" aria-label="코스 검색" autocomplete="off">
@@ -541,7 +560,7 @@ export function renderCourses(snapshot, fresh, base, query = "", weather = null)
     <button type="button" class="chip" data-filter="hard" aria-pressed="false">도전 코스 <b>${nHard}</b></button>
   </div>
   <p class="filter-status" id="filter-status" aria-live="polite">${q ? `‘${esc(q)}’ 검색 결과 ${list.length}개 코스` : `${list.length}개 코스`}</p>
-  ${list.length ? `<div class="course-grid" id="course-grid">\n${cards}\n</div>` : `<div class="empty-state"><h2>‘${esc(q)}’에 맞는 코스를 찾지 못했어요</h2><p>산 이름이나 지역으로 다시 검색하거나 <a href="/courses">전체 ${snapshot.courses.length}개 코스</a>를 둘러보세요.</p></div>`}
+  ${list.length ? `<div class="course-grid" id="course-grid">\n${cards}\n</div>\n  <div class="empty-state" id="filter-empty" hidden><h2>표시할 코스가 없어요</h2><p id="filter-empty-text"></p></div>` : `<div class="empty-state"><h2>‘${esc(q)}’에 맞는 코스를 찾지 못했어요</h2><p>산 이름이나 지역으로 다시 검색하거나 <a href="/courses">전체 ${snapshot.courses.length}개 코스</a>를 둘러보세요. GenRank.com <a href="${GENRANK_CATEGORY_URL}" target="_blank" rel="noopener">산 및 등산로 ${esc(meta.categories["places-travel-mountains"].total)}곳 순위</a>에서도 찾을 수 있어요.</p></div>`}
 </section>`;
   return layout({ title, description, canonical, ogImage: absUrl(base, "/og/courses.png"), jsonLd, content, snapshot, fresh, navActive: "courses", base, page: "courses", scriptData: clientData(snapshot, base, weather), noindex: !!q });
 }
@@ -627,7 +646,7 @@ export function renderExperience(snapshot, fresh, base, slug = "") {
 <section class="wrap section">
   <div class="panel exp-panel">
     <div class="panel-head">
-      <div><p class="eyebrow">${esc(c.region)} · GenRank ${c.rank}위</p><h2>${esc(c.name)}</h2></div>
+      <div><p class="eyebrow">${esc(c.region)} · <a href="${esc(genrankEntityUrl(c))}" target="_blank" rel="noopener">GenRank ${c.rank}위 원문</a></p><h2>${esc(c.name)}</h2></div>
       ${liveBadge(snapshot, fresh)}
     </div>
     ${experienceWidget(c)}
@@ -675,9 +694,9 @@ export function renderCourse(snapshot, course, fresh, base, allCourses, weather 
     },
   ];
 
-  const entityUrl = `https://www.genrank.com/ko-kr/e/${encodeURIComponent(c.entity_slug || c.entity)}`;
+  const entityUrl = genrankEntityUrl(c);
   const catUrl = `https://www.genrank.com/ko-kr/c/${c.cat_key || "places-travel-mountains"}`;
-  const qUrl = (slug) => `https://www.genrank.com/ko-kr/q/${encodeURIComponent(slug)}`;
+  const qUrl = (slug) => genrankQuestionUrl(slug);
   const measuredDate = String(meta.measured_to || meta.generated_at || "").slice(0, 10);
 
   const quoteRows = (c.quotes || []).map((q) => `<li class="quote-row">
@@ -718,7 +737,7 @@ export function renderCourse(snapshot, course, fresh, base, allCourses, weather 
   <div class="detail-head-row">
     <div class="detail-title">
       <h1>${esc(c.name)}</h1>
-      <p class="detail-meta"><span>${esc(c.region)}</span><span>·</span><span>GenRank ${esc(c.cat_name || "산 및 등산로")} ${c.rank}위 / ${c.total || "–"}</span><span>·</span>${liveBadge(snapshot, fresh)}</p>
+      <p class="detail-meta"><span>${esc(c.region)}</span><span>·</span><span>GenRank ${esc(c.cat_name || "산 및 등산로")} ${c.rank}위 / ${c.total || "–"} · ${esc(meta.week_label)} 측정</span><span>·</span>${liveBadge(snapshot, fresh)}</p>
       <p class="detail-weather" id="detail-weather"><span class="wx-dot wx-${esc(wx.status)}"></span>${esc(wxLine(wx))}</p>
       <div class="visit-row" id="visit-row" data-slug="${esc(c.slug)}">
         <span class="visit-q">이 코스를 다녀왔나요?</span>
@@ -969,7 +988,7 @@ function compareOverlaySvg(courses) {
   return `<div class="overlay-chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="선택한 코스들의 상대 고도 단면 겹쳐 보기">${grid}${paths}</svg><div class="ov-legend">${legend}<span class="ov-note">가로축 = 코스 거리 비율(0~100%), 세로축 = 출발점 기준 상승 고도(최대 ${Math.round(maxGain)}m)</span></div></div>`;
 }
 
-function compareTableHtml(courses) {
+function compareTableHtml(courses, week = "") {
   const bestDown = Math.min(...courses.map((c) => c.max_down_pct));
   const rows = [
     ["최대 내리막 경사", (c) => `−${fmt(c.max_down_pct)}%`, (c) => c.max_down_pct === bestDown],
@@ -983,10 +1002,10 @@ function compareTableHtml(courses) {
     ["예상 소요", (c) => etaText(c.rt_min)],
     ["무릎 위험 등급", (c) => c.risk.label],
     ["AI 완만 신호", (c) => (c.ease_level ? `${c.ease_level}단계` : "없음")],
-    ["GenRank 순위", (c) => `${c.rank}위`],
+    ["GenRank 순위", (c) => `${c.rank}위${week ? ` · ${week}` : ""}`, null, (c) => `<a href="${esc(genrankEntityUrl(c))}" target="_blank" rel="noopener">${c.rank}위${week ? ` · ${esc(week)}` : ""} 원문 ${ICONS.link}</a>`],
     ["권장 보행", (c) => walkGuide(c.max_down_pct)],
   ];
-  return `<div class="cmp-table-wrap"><table class="cmp-table"><thead><tr><th scope="col">항목</th>${courses.map((c) => `<th scope="col"><a href="${courseUrl(c.slug)}">${esc(c.name)}</a><small>${esc(c.region)}</small></th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr><th scope="row">${r[0]}</th>${courses.map((c) => `<td class="${r[2] && r[2](c) ? "is-best" : ""}">${esc(r[1](c))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+  return `<div class="cmp-table-wrap"><table class="cmp-table"><thead><tr><th scope="col">항목</th>${courses.map((c) => `<th scope="col"><a href="${courseUrl(c.slug)}">${esc(c.name)}</a><small>${esc(c.region)}</small></th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr><th scope="row">${r[0]}</th>${courses.map((c) => `<td class="${r[2] && r[2](c) ? "is-best" : ""}">${r[3] ? r[3](c) : esc(r[1](c))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 }
 
 function compareSummaryHtml(courses) {
@@ -1004,9 +1023,11 @@ export function renderCompare(snapshot, fresh, base, slugs = []) {
   const jsonLd = [{ "@context": "https://schema.org", "@type": "WebPage", name: title, url: canonical, description, isPartOf: { "@type": "WebApplication", name: APP_NAME, url: absUrl(base, "/") } }];
   const rec = sortedRecommended(snapshot.courses).slice(0, 6);
   const picker = `<div class="panel cmp-picker-panel"><div class="panel-head panel-head-plain"><h2>비교할 코스 고르기 <small id="cmp-pick-count">${courses.length}/3 선택</small></h2></div><div class="cmp-picker" id="cmp-picker">${rec.map((c) => `<label class="cmp-pick"><input type="checkbox" class="js-cmp-pick" value="${esc(c.slug)}"${courses.some((x) => x.slug === c.slug) ? " checked" : ""}><span>${esc(c.name)}<small>최대 내리막 ${fmt(c.max_down_pct)}%</small></span></label>`).join("")}</div><p class="small muted">목록은 반전 지수(실제 경사 − AI 완만 신호) 상위 6곳입니다. 전체 목록은 <a href="/courses">코스 탐색</a>에서 카드의 비교 버튼으로 담을 수 있어요.</p></div>`;
+  const meta = snapshot.meta;
   const live = courses.length >= 2
-    ? `${compareSummaryHtml(courses)}<div class="panel"><div class="panel-head panel-head-plain"><h2>고도 단면 겹쳐 보기</h2></div>${compareOverlaySvg(courses)}</div><div class="panel cmp-cards">${courses.map((c) => `<a class="cmp-card" href="${courseUrl(c.slug)}"><span class="cmp-region">${esc(c.region)}</span><strong>${esc(c.name)}</strong><span class="cmp-num ${c.max_down_pct >= 12 ? "is-hot" : "is-safe"}">−${fmt(c.max_down_pct)}%</span><span class="cmp-ratio">무릎 하중 ${fmt(c.knee_load_ratio)}배 · ${etaText(c.rt_min)}</span></a>`).join("")}</div>${compareTableHtml(courses)}`
+    ? `${compareSummaryHtml(courses)}<div class="panel"><div class="panel-head panel-head-plain"><h2>고도 단면 겹쳐 보기</h2></div>${compareOverlaySvg(courses)}</div><div class="panel cmp-cards">${courses.map((c) => `<a class="cmp-card" href="${courseUrl(c.slug)}"><span class="cmp-region">${esc(c.region)}</span><strong>${esc(c.name)}</strong><span class="cmp-num ${c.max_down_pct >= 12 ? "is-hot" : "is-safe"}">−${fmt(c.max_down_pct)}%</span><span class="cmp-ratio">무릎 하중 ${fmt(c.knee_load_ratio)}배 · ${etaText(c.rt_min)}</span></a>`).join("")}</div>${compareTableHtml(courses, meta.week_label)}`
     : `<div class="panel cmp-empty" id="compare-live"><p class="saved-empty">비교하려면 코스를 2곳 이상 골라 주세요. (최대 3곳)</p></div>`;
+  const cmpSrc = `<p class="cmp-src small muted">측정 주 ${esc(meta.week_label)}(${esc(meta.week_start)})${courses.length ? ` · GenRank.com 원문: ${courses.map((c) => genrankEntityLink(c, `${c.name} ${c.rank}위`)).join(" · ")}` : ""} · <a href="${GENRANK_CATEGORY_URL}" target="_blank" rel="noopener">산 및 등산로 순위</a> · 질문 원문: ${genrankQuestionLinks(meta)}</p>`;
   const content = `
 <section class="wrap page-head">
   <p class="eyebrow"><a href="/">홈</a> / 비교</p>
@@ -1016,6 +1037,7 @@ export function renderCompare(snapshot, fresh, base, slugs = []) {
 <section class="wrap section" id="compare-root">
   ${picker}
   <div id="compare-live-wrap">${live}</div>
+  ${cmpSrc}
   <div class="cmp-share"><span class="small muted">이 비교의 링크:</span> <code id="cmp-share-url">${esc(absUrl(base, "/compare" + (courses.length ? "?c=" + courses.map((c) => c.slug).join(",") : "")))}</code> <button type="button" class="btn btn-outline btn-sm" id="cmp-copy">링크 복사</button></div>
 </section>`;
   return layout({ title, description, canonical, ogImage: absUrl(base, "/og/compare.png"), jsonLd, content, snapshot, fresh, navActive: "compare", base, page: "compare", scriptData: clientData(snapshot, base) });
@@ -1203,6 +1225,7 @@ export function renderMethodology(snapshot, fresh, base) {
     <ul class="method-list"><li>OpenTopoData SRTM 30m가 응답하지 않아 Copernicus DEM 90m로 대체된 코스는 실제 계단·바위의 짧은 변화를 완만하게 표현할 수 있습니다.</li><li>코스는 대표 들머리→정상 경로 한 개이며, 다른 등산로로 오르내리면 수치가 달라집니다.</li><li>날씨·노면 상태·개인 체력은 반영하지 않습니다.</li></ul>
     <h2>8. 갱신</h2>
     <p>스냅샷: ${esc(meta.generated_at)} · 측정 ${esc(String(meta.measured_from).slice(0, 10))} · 최신 확인: ${esc(freshnessLine(snapshot, fresh))}</p>
+    <p>주간 자동 갱신: 매주 월·목 06:00(KST) Cron(<code>scheduled</code>)이 GenRank API v2 <code>GET /v2/runs?language=ko&amp;weeks=2</code>를 호출해 새 완료 주차를 확인하고 결과를 Cache API에 기록합니다. 새 주가 현재 스냅샷(${esc(meta.week_label)})보다 최신이면 모든 페이지 상단에 새 측정 주 배너를 띄우고, 다음 스냅샷 빌드(<code>python3 scripts/build_snapshot.py</code>)가 새 주 순위·응답·인용을 다시 읽어 갱신합니다. Open-Meteo 날씨는 30분마다 다시 읽고, 불러오지 못하거나 4.5초 넘게 느리면 아무 코스도 제외하지 않고 안내 문구를 띄웁니다.</p>
   </div>
 </section>`;
   return layout({ title, description, canonical, ogImage: absUrl(base, "/og/methodology.png"), jsonLd, content, snapshot, fresh, navActive: "", base, page: "methodology" });

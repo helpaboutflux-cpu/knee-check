@@ -6,7 +6,7 @@ import {
   VERSION, APP_NAME, renderHome, renderCourses, renderCourse, renderCompare, renderMethodology,
   renderSaved, renderNotFound, renderRobots, renderSitemap, renderMatch, renderExperience, renderLevel, courseUrl,
 } from "./lib/render.js";
-import { getWeather, WEATHER_RULES } from "./lib/weather.js";
+import { getWeather, WEATHER_RULES, weatherSummaryText } from "./lib/weather.js";
 
 const HTML_HEADERS = {
   "Content-Type": "text/html; charset=utf-8",
@@ -105,6 +105,8 @@ export default {
         return json({
           ok: true, app: "slope", version: VERSION, source: "open-meteo",
           available: !!weather.available, weather_source: weather.source || (weather.available ? "open-meteo" : "unavailable"),
+          slow: !!weather.slow, error: weather.available ? null : (weather.error || null),
+          message: weather.available ? null : weatherSummaryText(weather),
           fetched_at: weather.fetched_at || null, at_label: weather.at_label || null,
           rules: WEATHER_RULES, count: values.length,
           excluded_count: values.filter((w) => w.excluded).length,

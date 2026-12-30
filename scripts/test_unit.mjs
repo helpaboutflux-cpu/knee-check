@@ -1,4 +1,4 @@
-// Unit + SSR tests for Slope (슬로프) v1.2.0 — run: node scripts/test_unit.mjs
+// Unit + SSR tests for Slope (슬로프) v1.2.1 — run: node scripts/test_unit.mjs
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -148,7 +148,7 @@ await t("render: client data JSON is safe (no raw </script) and has 52 courses",
   assert.ok(!j.includes("</script"));
   const d = JSON.parse(j);
   assert.equal(d.courses.length, 52);
-  assert.equal(d.meta.version, "1.2.0");
+  assert.equal(d.meta.version, "1.2.1");
 });
 
 // ---------------------------------------------------------------- genrank / worker
@@ -196,7 +196,7 @@ await t("worker: exports fetch + scheduled, routes render and key values never a
     assert.equal(res.status, 200, p);
     const body = await res.text();
     assert.ok(!body.includes("super-secret-should-not-leak"), "secret leaked at " + p);
-    if (p.startsWith("/api/health")) { const j = JSON.parse(body); assert.equal(j.app, "slope"); assert.equal(j.version, "1.2.0"); assert.equal(j.courses, 52); assert.equal(j.api_key_configured, true); }
+    if (p.startsWith("/api/health")) { const j = JSON.parse(body); assert.equal(j.app, "slope"); assert.equal(j.version, "1.2.1"); assert.equal(j.courses, 52); assert.equal(j.api_key_configured, true); }
     if (p.startsWith("/api/weather")) { const j = JSON.parse(body); assert.equal(j.ok, true); assert.equal(j.available, false); assert.equal(j.excluded_count, 0); }
   }
   const nf = await worker.fetch(new Request(BASE + "/course/no-such-course"), env, { waitUntil() {} });
@@ -363,6 +363,59 @@ await t("worker /api/weather: real Open-Meteo batch call mocked → available tr
     const oj = await one.json();
     assert.equal(oj.count, 1); assert.ok(oj.courses[snap.courses[1].slug]);
   } finally { globalThis.fetch = orig; weatherLib._resetWeatherMemory(); }
+});
+
+// ---------------------------------------------------------------- v1.2.1: GenRank links, empty states, slow-weather fallback, docs
+await t("v1.2.1 SSR: home/courses/compare/cards expose individual GenRank entity + question links and measurement week", () => {
+  const home = render.renderHome(snap, FRESH, BASE);
+  const entRx = /https:\/\/www\.genrank\.com\/ko-kr\/e\//g;
+  assert.ok((home.match(entRx) || []).length >= 52, "home entity links");
+  assert.ok((home.match(/https:\/\/www\.genrank\.com\/ko-kr\/q\//g) || []).length >= 5, "home question links");
+  assert.ok(home.includes("https://www.genrank.com/ko-kr/c/places-travel-mountains"));
+  for (const c of snap.courses) {
+    const url = "https://www.genrank.com/ko-kr/e/" + encodeURIComponent(c.entity_slug || c.entity);
+    assert.ok(home.includes(`href="${url}"`), "home link " + c.slug);
+  }
+  const courses = render.renderCourses(snap, FRESH, BASE, "");
+  assert.ok((courses.match(entRx) || []).length >= 52, "courses entity links");
+  assert.ok((courses.match(/https:\/\/www\.genrank\.com\/ko-kr\/q\//g) || []).length >= 5, "courses question links");
+  const cmp = render.renderCompare(snap, FRESH, BASE, ["inwangsan", "achasan"]);
+  const inw = snap.courses.find((c) => c.slug === "inwangsan");
+  assert.ok(cmp.includes("ko-kr/e/" + encodeURIComponent(inw.entity_slug || inw.entity)), "compare entity link");
+  assert.ok(cmp.includes("ko-kr/q/"), "compare question link");
+  for (const html of [home, courses, cmp]) assert.ok(html.includes("2026-53 주"), "week label next to data");
+  const card = render.courseCard(inw, null, "2026-53 주");
+  assert.ok(card.includes(`href="https://www.genrank.com/ko-kr/e/${encodeURIComponent(inw.entity_slug || inw.entity)}"`) && card.includes("2026-53 주"));
+});
+await t("v1.2.1 SSR: empty search result guides next step + filter empty container exists for client filters", () => {
+  const empty = render.renderCourses(snap, FRESH, BASE, "없는산이름");
+  for (const s of ["찾지 못했어요", "전체 52개 코스", "genrank.com/ko-kr/c/places-travel-mountains"]) assert.ok(empty.includes(s), s);
+  assert.ok(render.renderHome(snap, FRESH, BASE).includes('id="filter-empty"'));
+  assert.ok(render.renderCourses(snap, FRESH, BASE, "").includes('id="filter-empty"'));
+  const home = render.renderHome(snap, FRESH, BASE);
+  for (const s of ["오늘 내 무릎·날씨로 갈 수 있는 산", "다음 행동", "재방문", "다녀왔어요", "#wx-excluded"]) assert.ok(home.includes(s), s);
+});
+await t("v1.2.1 weather: slow upstream (timeout) → safe fallback message, nothing excluded, /api/weather slow flag", async () => {
+  weatherLib._resetWeatherMemory();
+  const orig = globalThis.fetch;
+  globalThis.fetch = async () => { const e = new Error("The operation was aborted due to timeout"); e.name = "TimeoutError"; throw e; };
+  try {
+    const w = await weatherLib.getWeather({}, null, snap);
+    assert.equal(w.available, false); assert.equal(w.source, "timeout"); assert.equal(w.slow, true);
+    assert.ok(weatherLib.weatherSummaryText(w).includes("응답이 느려"));
+    const html = render.renderHome(snap, FRESH, BASE, w);
+    assert.ok(html.includes("응답이 느려"));
+    assert.equal((html.match(/class="ccard is-wx-out"/g) || []).length, 0);
+    weatherLib._resetWeatherMemory();
+    const res = await worker.fetch(new Request(BASE + "/api/weather"), { SITE_BASE: BASE, ASSETS: { fetch: async () => new Response("nf", { status: 404 }) } }, { waitUntil() {} });
+    const j = await res.json();
+    assert.equal(j.available, false); assert.equal(j.slow, true); assert.ok(String(j.message).includes("응답이 느려"));
+    assert.equal(j.excluded_count, 0);
+  } finally { globalThis.fetch = orig; weatherLib._resetWeatherMemory(); }
+});
+await t("v1.2.1 docs: README covers local run, env vars, API endpoint table, GenRank API v2, deploy, tests, QA screenshots", () => {
+  const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
+  for (const s of ["로컬 실행", "npm install", "npm run dev", "cp .dev.vars.example .dev.vars", "환경변수", "GENRANK_API_KEY", "SITE_BASE", "/api/health", "/api/weather", "/api/freshness", "/api/genrank/runs", "/api/genrank/live", "/api/courses", "/api/course/{slug}", "/v2/runs?language=ko&weeks=2", "wrangler deploy", "npm test", "npm run qa", "docs/screenshots/", "390×844", "1440×900"]) assert.ok(readme.includes(s), s);
 });
 
 console.log(`\n${passed}/${passed + failures.length} passed`);

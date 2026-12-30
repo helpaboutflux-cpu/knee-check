@@ -265,7 +265,7 @@
   /* ------------------------------------------------- home/courses filters */
   function wxToggleOn() {
     var b = document.getElementById("wx-toggle");
-    return b ? b.getAttribute("aria-pressed") === "true" : true;
+    return b ? b.getAttribute("aria-pressed") === "true" : false;
   }
   (function initFilters() {
     var grid = document.getElementById("course-grid");
@@ -290,6 +290,15 @@
         var on = wxToggleOn();
         var removed = on ? list.filter(function (c) { return c.classList.contains("is-wx-out"); }).length : 0;
         status.textContent = (list.length - removed) + "개 코스 표시" + (removed ? " · 날씨 제외 " + removed : "") + " · " + label;
+        var empty = document.getElementById("filter-empty");
+        var emptyTxt = document.getElementById("filter-empty-text");
+        if (empty) {
+          empty.hidden = list.length - removed > 0;
+          if (emptyTxt && list.length - removed === 0) {
+            if (list.length > 0 && removed === list.length) emptyTxt.textContent = "지금 날씨 기준으로 이 분류의 코스 " + list.length + "곳이 모두 제외됐어요. ‘비·젖은 길 제외’를 끄면 다시 볼 수 있어요.";
+            else emptyTxt.textContent = mode === "all" ? "표시할 코스가 없어요." : "이 분류에 해당하는 코스가 없어요. 다른 분류를 골라 보세요.";
+          }
+        }
       }
     }
     chips.forEach(function (c) {
@@ -666,13 +675,13 @@
       ["예상 소요", function (c) { return etaText(c.rt); }],
       ["무릎 위험 등급", function (c) { return c.risk.label; }],
       ["AI 완만 신호", function (c) { return c.ease ? c.ease + "단계" : "없음"; }],
-      ["GenRank 순위", function (c) { return c.rank + "위"; }],
+      ["GenRank 순위", function (c) { return c.rank + "위" + (c.week ? " · " + c.week : ""); }, null, function (c) { return '<a href="' + esc(c.gr || "") + '" target="_blank" rel="noopener">' + c.rank + "위" + (c.week ? " · " + esc(c.week) : "") + " 원문</a>"; }],
       ["권장 보행", function (c) { return walkGuide(c.down); }]
     ];
     return '<div class="cmp-table-wrap"><table class="cmp-table"><thead><tr><th scope="col">항목</th>' +
       list.map(function (c) { return '<th scope="col"><a href="/course/' + encodeURIComponent(c.slug) + '">' + esc(c.name) + "</a><small>" + esc(c.region) + "</small></th>"; }).join("") +
       "</tr></thead><tbody>" + rows.map(function (r) {
-        return '<tr><th scope="row">' + r[0] + "</th>" + list.map(function (c) { return '<td class="' + (r[2] && r[2](c) ? "is-best" : "") + '">' + esc(r[1](c)) + "</td>"; }).join("") + "</tr>";
+        return '<tr><th scope="row">' + r[0] + "</th>" + list.map(function (c) { return '<td class="' + (r[2] && r[2](c) ? "is-best" : "") + '">' + (r[3] ? r[3](c) : esc(r[1](c))) + "</td>"; }).join("") + "</tr>";
       }).join("") + "</tbody></table></div>";
   }
   function cmpRender(list) {
@@ -797,7 +806,7 @@
       '<div class="ccard-top"><h3 class="ccard-title"><a href="/course/' + encodeURIComponent(c.slug) + '">' + esc(c.name) + '</a></h3><span class="ccard-spark">' + cardSpark(c) + '</span></div>' +
       '<div class="ccard-tags"><span class="tag tag-' + cat + '"><i aria-hidden="true"></i>' + catLabel + '</span><span class="ccard-sep">·</span><span class="ccard-sub">하산 ' + fx(c.dist) + 'km · ' + esc(c.region) + '</span><span class="ccard-sep">·</span><span class="ccard-wx wx-' + esc(c.wx || "unknown") + '"><i aria-hidden="true"></i>' + esc(c.wxShort || "날씨 확인 중") + '</span><span class="ccard-sep">·</span><span class="ccard-lv lv-' + st.key + '">' + st.label + '</span></div>' +
       '<dl class="ccard-metrics"><div><dt>평균 경사도</dt><dd>' + fx(c.avg) + '%</dd></div><div><dt>최대 경사</dt><dd class="' + (down >= 12 ? "is-hot" : "is-safe") + '">' + (down < 0.05 ? "0.0" : fx(down)) + '%</dd></div><div class="ccard-ratio"><dt>무릎 하중</dt><dd>' + fx(c.ratio) + '배</dd></div></dl>' +
-      '<div class="ccard-foot"><span class="ccard-rank">GenRank ' + c.rank + '위</span></div></article>';
+      '<div class="ccard-foot"><span class="ccard-rank"><a href="' + esc(c.gr || "") + '" target="_blank" rel="noopener">GenRank ' + c.rank + '위</a>' + (c.week ? ' <span class="ccard-week">· ' + esc(c.week) + '</span>' : '') + '</span></div></article>';
   }
 
   function updateHomeLevel() {
@@ -931,6 +940,7 @@
     if (btn) btn.addEventListener("click", function () {
       var on = btn.getAttribute("aria-pressed") !== "true";
       btn.setAttribute("aria-pressed", on ? "true" : "false");
+      if (on && DATA.meta && DATA.meta.weather && !DATA.meta.weather.available) toast("지금은 날씨를 불러오지 못해 제외할 산이 없어요 — 새로고침하면 다시 확인합니다");
       onWxChange();
     });
     decorateCards(currentCalc());

@@ -10,7 +10,7 @@ binding = "ASSETS"
 [vars]
 SITE_BASE = "https://knee-check.helpaboutflux.workers.dev"
 
-# 주간 자동 갱신: 매주 일요일·수요일 06:00 KST (Cloudflare cron 요일 1=일요일, 4=수요일) (21:00 UTC 전날)에 scheduled()가 GenRank API v2 /runs 를 호출해
+# 주간 자동 갱신: 매주 월·목 06:00 KST (UTC 일요일·수요일 21:00 → [triggers] crons = ["0 21 * * 1", "0 21 * * 4"])에 scheduled()가 GenRank API v2 /runs 를 호출해
 # 새 완료 주차가 올라왔는지 확인하고 결과를 Cache API(knee-check.internal/genrank-cron-v1)에 기록합니다.
 [triggers]
 crons = ["0 21 * * 1", "0 21 * * 4"]

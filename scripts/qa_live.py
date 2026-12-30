@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Slope (슬로프) v1.2.0 — live QA on the deployed URL.
+"""Slope (슬로프) v1.2.1 — live QA on the deployed URL.
 
 Covers: HTTP/SSR checks for every route + all 52 course pages, secret-leak scan, emoji scan,
 Playwright desktop (1440×900) + mobile (390×844) checks: console errors, failed requests,
@@ -52,6 +52,11 @@ def main():
     check("GET / 200", st == 200, st)
     check("home brand + headline", "AI가 가볍다고 한 산," in home and "실제 내리막 각도는?" in home and "Slope" in home)
     check("home week + genrank link + live badge", "2026-53 주" in home and "genrank.com" in home and "주간 실측 · API v2" in home)
+    n_home_ent = len(re.findall(r'href="https://www\.genrank\.com/ko-kr/e/', home))
+    n_home_q = len(re.findall(r'href="https://www\.genrank\.com/ko-kr/q/', home))
+    check("home exposes individual GenRank entity links (≥52) + question links (≥5) + category link in first HTML", n_home_ent >= 52 and n_home_q >= 5 and "https://www.genrank.com/ko-kr/c/places-travel-mountains" in home, (n_home_ent, n_home_q))
+    check("home hero: moment line + next-action flow + revisit reason visible", all(x in home for x in ["오늘 내 무릎·날씨로 갈 수 있는 산", "다음 행동", "재방문:", "다녀왔어요", "#wx-excluded"]))
+    check("home course cards show measurement week next to GenRank rank", home.count('ccard-week') >= 52 and "2026-53 주" in home)
     check("home no fake placeholders", all(x not in home for x in ["김등산", "2024.10.12", "시작하기", "무릎 괜찮아요"]))
     check("home JSON-LD WebApplication + ItemList", '"@type":"WebApplication"' in home and '"@type":"ItemList"' in home)
     check("home meta description + canonical + og:image", 'name="description"' in home and 'rel="canonical"' in home and 'property="og:image"' in home)
@@ -68,6 +73,10 @@ def main():
     st, courses_html, _ = fetch("/courses")
     n_ccard = len(re.findall(r'<article class="ccard[^"]*"', courses_html))
     check("GET /courses 200 (52 cards)", st == 200 and n_ccard == 52, n_ccard)
+    n_c_ent = len(re.findall(r'href="https://www\.genrank\.com/ko-kr/e/', courses_html))
+    n_c_q = len(re.findall(r'href="https://www\.genrank\.com/ko-kr/q/', courses_html))
+    check("/courses SSR exposes 52 GenRank entity links + question links + source line", n_c_ent >= 52 and n_c_q >= 5 and "src-line" in courses_html, (n_c_ent, n_c_q))
+    check("/courses does NOT hide weather-excluded cards via CSS-only rule (no #courses wrapper)", 'id="courses"' not in courses_html)
     st, cq, _ = fetch("/courses?q=" + urllib.parse.quote("인왕산"))
     check("/courses?q=인왕산 filters SSR", st == 200 and "인왕산 성곽 코스" in cq and 'data-slug="achasan"' not in cq)
     st, cq2, _ = fetch("/courses?q=" + urllib.parse.quote("없는산이름"))
@@ -79,6 +88,7 @@ def main():
     check("GET /experience 200", st == 200 and "경사 체험 시뮬레이터" in ehtml and "34.2%" in ehtml)
     st, cmp_html, _ = fetch("/compare?c=inwangsan,achasan")
     check("GET /compare 200", st == 200 and "고도 단면 겹쳐 보기" in cmp_html and "최대 내리막 경사" in cmp_html)
+    check("/compare SSR exposes individual GenRank entity links + question links + measurement week", cmp_html.count("https://www.genrank.com/ko-kr/e/") >= 2 and "https://www.genrank.com/ko-kr/q/" in cmp_html and "2026-53 주" in cmp_html)
     st, meth, _ = fetch("/methodology")
     check("GET /methodology 200 + API paths", st == 200 and "/api/genrank/live" in meth and "/v2/runs?language=ko" in meth and "Cron" in meth)
     st, saved, _ = fetch("/saved")
@@ -93,7 +103,7 @@ def main():
     # API
     st, health_raw, _ = fetch("/api/health")
     h = json.loads(health_raw) if st == 200 else {}
-    check("GET /api/health 200 slope 1.2.0 · 52 courses · key configured", st == 200 and h.get("app") == "slope" and h.get("version") == "1.2.0" and h.get("courses") == 52 and h.get("api_key_configured") is True, h)
+    check("GET /api/health 200 slope 1.2.1 · 52 courses · key configured", st == 200 and h.get("app") == "slope" and h.get("version") == "1.2.1" and h.get("courses") == 52 and h.get("api_key_configured") is True, h)
     check("/api/health exposes last_cron_check field", "last_cron_check" in h)
     st, fr, _ = fetch("/api/freshness")
     fj = json.loads(fr) if st == 200 else {}
@@ -116,6 +126,7 @@ def main():
              and all(wx_courses.get(c["slug"], {}).get("status") in ("clear", "wet_now", "wet_recent") for c in api_courses)
              and wxj.get("rules", {}).get("wetRecent48Mm") == 2.0)
     check("GET /api/weather 200 — Open-Meteo live · 52 courses · statuses clear/wet_now/wet_recent", wx_ok, {k: wxj.get(k) for k in ["available", "source", "weather_source", "count", "excluded_count", "at_label"]})
+    check("/api/weather exposes slow flag + message field (null when available)", "slow" in wxj and "message" in wxj and (wxj.get("available") is True or bool(wxj.get("message"))), {k: wxj.get(k) for k in ["slow", "message"]})
     wet_slugs = [c["slug"] for c in api_courses if wx_courses.get(c["slug"], {}).get("excluded")]
     for sl in wet_slugs:
         w = wx_courses[sl]
@@ -197,6 +208,14 @@ def main():
         page.screenshot(path=os.path.join(OUT, "slope-home-match-band.png"))
 
         audit(page, "D", "/courses", shot="slope-courses-desktop.png")
+        # v1.2.1: client-side chip filter empty state (search narrows to 인왕산 → 무릎 안전 chip yields 0)
+        page.goto(BASE + "/courses?q=" + urllib.parse.quote("인왕산"), wait_until="networkidle"); page.wait_for_timeout(250)
+        page.click('.chip[data-filter="safe"]'); page.wait_for_timeout(150)
+        check("v1.2.1 courses client chip filter empty → #filter-empty message visible", page.locator("#filter-empty").is_visible() and "없어요" in page.inner_text("#filter-empty"), page.inner_text("#filter-empty") if page.locator("#filter-empty").count() else "missing")
+        page.screenshot(path=os.path.join(OUT, "slope-v121-filter-empty.png"))
+        page.goto(BASE + "/courses", wait_until="networkidle"); page.wait_for_timeout(200)
+        gr_href = page.locator("#course-grid .ccard .ccard-rank a").first.get_attribute("href")
+        check("v1.2.1 courses card rank links to real genrank.com entity page", bool(gr_href) and gr_href.startswith("https://www.genrank.com/ko-kr/e/"), gr_href)
         p2 = audit(page, "D", "/course/inwangsan", shot="slope-course-desktop.png")
         # profile scrubber
         before = page.inner_text("#pf-km")
@@ -367,6 +386,68 @@ def main():
         check("v12 mobile /level: single-column picker fits viewport · no horizontal overflow", resp.status == 200 and ov["sw"] <= ov["iw"] + 1 and items_ok, ov)
         page.evaluate("() => document.querySelector('.level-picker').scrollIntoView({block:'start'})"); page.wait_for_timeout(300)
         page.screenshot(path=os.path.join(OUT, "slope-v12-mobile-level.png"))
+        ctx.close()
+
+        # ---------------- v1.2.1 screenshot set (desktop 1440×900 + mobile 390×844) → docs/screenshots/
+        docs_shots = os.path.join(ROOT, "docs", "screenshots")
+        os.makedirs(docs_shots, exist_ok=True)
+
+        def shoot(page, name, full=False, scroll_to=None):
+            if scroll_to:
+                page.evaluate("(sel) => { const el = document.querySelector(sel); if (el) el.scrollIntoView({block:'start'}); }", scroll_to)
+                page.wait_for_timeout(350)
+            path = os.path.join(OUT, name)
+            page.screenshot(path=path, full_page=full)
+            return path
+
+        ctx = new_ctx({"width": 1440, "height": 900}, 1)
+        page = ctx.new_page()
+        watch(page, "V121D")
+        audit(page, "V121D", "/", shot="slope-v121-home-desktop.png")
+        check("v1.2.1 desktop hero shows moment + next-action flow line", page.locator(".hero-flow").is_visible() and "오늘 내 무릎·날씨로 갈 수 있는 산" in page.inner_text(".hero-flow"))
+        shoot(page, "slope-v121-home-cards.png", scroll_to="#courses")
+        check("v1.2.1 home cards render GenRank entity anchor + week text", page.locator("#course-grid .ccard .ccard-rank a").count() >= 52 and "2026-53 주" in page.inner_text("#course-grid .ccard .ccard-foot"))
+        check("v1.2.1 home next-action flow + revisit line visible", page.locator("#next-flow").is_visible() and page.locator("#revisit-reason").is_visible())
+        page.goto(BASE + "/courses", wait_until="networkidle"); page.wait_for_timeout(300)
+        shoot(page, "slope-v121-courses-desktop.png")
+        check("v1.2.1 /courses shows all 52 cards incl. weather-excluded ones (no hidden cards without toggle)", page.locator("#course-grid .ccard").count() == 52 and page.evaluate("() => Array.from(document.querySelectorAll('#course-grid .ccard')).filter(c => getComputedStyle(c).display !== 'none').length") == 52)
+        page.goto(BASE + "/course/inwangsan", wait_until="networkidle"); page.wait_for_timeout(300)
+        shoot(page, "slope-v121-course-desktop.png")
+        check("v1.2.1 detail header shows measurement week + GenRank entity link", "2026-53 주 측정" in page.inner_text(".detail-meta") and page.locator('.data-note a[href*="genrank.com/ko-kr/e/"]').count() >= 1)
+        page.goto(BASE + "/compare?c=inwangsan,achasan", wait_until="networkidle"); page.wait_for_timeout(300)
+        shoot(page, "slope-v121-compare-desktop.png")
+        check("v1.2.1 compare table GenRank row links to entity pages", page.locator('.cmp-table a[href*="genrank.com/ko-kr/e/"]').count() == 2)
+        page.goto(BASE + "/level", wait_until="networkidle"); page.wait_for_timeout(250)
+        shoot(page, "slope-v121-level-desktop.png")
+        page.goto(BASE + "/match", wait_until="networkidle"); page.wait_for_timeout(250)
+        shoot(page, "slope-v121-match-desktop.png")
+        page.goto(BASE + "/methodology", wait_until="networkidle"); page.wait_for_timeout(250)
+        check("v1.2.1 methodology explains weekly auto refresh procedure", "주간 자동 갱신" in page.inner_text("main") and "스냅샷 빌드" in page.inner_text("main"))
+        shoot(page, "slope-v121-methodology-desktop.png")
+        ctx.close()
+
+        ctx = new_ctx({"width": 390, "height": 844}, 2, mobile=True)
+        page = ctx.new_page()
+        watch(page, "V121M")
+        audit(page, "V121M", "/", shot="slope-v121-home-mobile.png")
+        check("v1.2.1 mobile hero flow line fits viewport, no overflow", page.locator(".hero-flow").is_visible() and page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth + 1"))
+        shoot(page, "slope-v121-home-mobile-cards.png", scroll_to="#courses")
+        check("v1.2.1 mobile home card rank link visible + week", page.locator("#course-grid .ccard:not(.is-wx-out) .ccard-rank a").first.is_visible() and "2026-53 주" in page.inner_text("#course-grid .ccard:not(.is-wx-out) .ccard-foot"))
+        page.goto(BASE + "/courses", wait_until="networkidle"); page.wait_for_timeout(300)
+        w_in = page.evaluate("() => document.querySelector('.search-big input').getBoundingClientRect().width")
+        check("v1.2.1 mobile /courses search input spans form width (>=300px)", w_in >= 300, w_in)
+        shoot(page, "slope-v121-courses-mobile.png")
+        page.goto(BASE + "/course/inwangsan", wait_until="networkidle"); page.wait_for_timeout(300)
+        shoot(page, "slope-v121-course-mobile.png")
+        page.goto(BASE + "/compare?c=inwangsan,achasan", wait_until="networkidle"); page.wait_for_timeout(300)
+        shoot(page, "slope-v121-compare-mobile.png")
+        page.goto(BASE + "/level", wait_until="networkidle"); page.wait_for_timeout(300)
+        shoot(page, "slope-v121-level-mobile.png")
+        page.goto(BASE + "/match", wait_until="networkidle"); page.wait_for_timeout(300)
+        shoot(page, "slope-v121-match-mobile.png")
+        page.goto(BASE + "/courses?q=" + urllib.parse.quote("없는산이름"), wait_until="networkidle"); page.wait_for_timeout(250)
+        check("v1.2.1 mobile empty search shows empty-state with next-step links", page.locator(".empty-state").is_visible() and "찾지 못했어요" in page.inner_text(".empty-state"))
+        shoot(page, "slope-v121-empty-mobile.png")
         ctx.close()
 
         browser.close()

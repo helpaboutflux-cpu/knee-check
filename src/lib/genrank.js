@@ -5,7 +5,7 @@ const GENRANK_BASE = "https://www.genrank.com/api/v2";
 const FRESH_TTL_MS = 60 * 60 * 1000; // 1 hour
 const FAIL_TTL_MS = 2 * 60 * 1000;   // 2 minutes on failure
 const TIMEOUT_MS = 4500;
-const UA = "Slope/1.1 (https://knee-check.helpaboutflux.workers.dev)";
+const UA = "Slope/1.2.1 (https://knee-check.helpaboutflux.workers.dev)";
 
 let mem = { at: 0, value: null };
 

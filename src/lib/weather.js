@@ -151,7 +151,11 @@ let mem = { at: 0, data: null };
 export function _resetWeatherMemory() { mem = { at: 0, data: null }; }
 
 export function weatherSummaryText(w) {
-  if (!w || !w.available) return "날씨 정보를 불러오지 못했어요 — 추천에서 제외하지 않았어요";
+  if (!w || !w.available) {
+    if (w && w.source === "timeout") return "날씨 예보 응답이 느려(4.5초 초과) 이번 화면에서는 불러오지 못했어요 — 잘못 제외하지 않도록 추천에서 아무 코스도 빼지 않았어요. 잠시 후 새로고침하면 다시 확인합니다.";
+    if (w && w.source === "disabled") return "날씨 제외 기능이 꺼져 있어 모든 코스를 추천에 그대로 표시합니다.";
+    return "날씨 정보를 불러오지 못했어요 — 추천에서 제외하지 않았어요. 응답이 느리거나 일시 오류일 수 있으니 잠시 후 새로고침하면 다시 확인합니다.";
+  }
   const ex = Object.values(w.bySlug || {}).filter((x) => x.excluded).length;
   const when = w.at_label ? ` · ${w.at_label} 기준` : "";
   return ex ? `Open-Meteo 실측${when} · 비/최근 비 ${ex}곳 제외` : `Open-Meteo 실측${when} · 비·최근 비 없음`;
@@ -205,7 +209,11 @@ export async function getWeather(env, ctx, snapshot) {
     }
     return data;
   } catch (e) {
-    const data = { available: false, source: "unavailable", error: String(e && e.message || e).slice(0, 80), fetched_at: new Date().toISOString(), at_label: null, bySlug: {} };
+    const isTimeout = !!e && (e.name === "TimeoutError" || e.name === "AbortError");
+    const data = {
+      available: false, source: isTimeout ? "timeout" : "unavailable", slow: isTimeout,
+      error: String(e && e.message || e).slice(0, 80), fetched_at: new Date().toISOString(), at_label: null, bySlug: {},
+    };
     // Short negative cache so a dead upstream does not add 4.5s to every request.
     mem = { at: now - (WEATHER_RULES.memorySeconds - 60) * 1000, data };
     return data;
