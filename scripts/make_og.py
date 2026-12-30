@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate 1200x630 OG cards for 무릎 괜찮아요? (home, courses, compare, methodology, saved, per-course)."""
+"""Generate 1200x630 OG cards for Slope v1.1.0 (home, courses, compare, methodology, saved, per-course)."""
 import json
 import math
 import os
@@ -10,44 +10,53 @@ SNAP = json.load(open(os.path.join(ROOT, "src", "snapshot.json"), encoding="utf-
 OUT = os.path.join(ROOT, "public", "og")
 os.makedirs(OUT, exist_ok=True)
 
-FONT = "/usr/share/fonts/pickle-hwp/NotoSansCJKkr-Regular.ttf"
-PAPER = (246, 241, 231)
-CARD = (255, 253, 248)
-INK = (30, 58, 47)
-INK2 = (59, 83, 71)
-MUTED = (108, 122, 110)
-LINE = (216, 206, 190)
-TERRA = (200, 90, 50)
-SAGE = (77, 124, 95)
+PRETEND = os.path.join(ROOT, "_build", "PretendardVariable.ttf")
+NOTO = "/usr/share/fonts/pickle-hwp/NotoSansCJKkr-Regular.ttf"
+WHITE = (255, 255, 255)
+SOFT = (248, 250, 252)
+INK = (15, 23, 42)
+INK2 = (51, 65, 85)
+MUTED = (100, 116, 139)
+LINE = (229, 231, 235)
+GREEN = (21, 128, 61)
+GREEN_SOFT = (236, 253, 243)
+GREEN_LINE = (187, 247, 208)
+CORAL = (220, 74, 45)
+CORAL_SOFT = (254, 241, 238)
 
 _cache = {}
+_variable = None
 
 
-def font(size):
-    if size not in _cache:
-        _cache[size] = ImageFont.truetype(FONT, size)
-    return _cache[size]
-
-
-def text_w(d, s, f):
-    return d.textlength(s, font=f)
+def font(size, weight=400):
+    key = (size, weight)
+    if key in _cache:
+        return _cache[key]
+    global _variable
+    if os.path.exists(PRETEND):
+        f = ImageFont.truetype(PRETEND, size)
+        try:
+            f.set_variation_by_axes([weight])
+            _cache[key] = f
+            return f
+        except Exception:  # noqa: BLE001
+            pass
+    f = ImageFont.truetype(NOTO, size)
+    _cache[key] = f
+    return f
 
 
 def wrap(d, text, f, max_w, max_lines=2):
     lines, cur = [], ""
     for ch in text:
         if ch == "\n":
-            lines.append(cur)
-            cur = ""
-            continue
+            lines.append(cur); cur = ""; continue
         if d.textlength(cur + ch, font=f) > max_w and cur:
             if " " in cur and ch != " ":
                 i = cur.rfind(" ")
-                lines.append(cur[:i])
-                cur = cur[i + 1:] + ch
+                lines.append(cur[:i]); cur = cur[i + 1:] + ch
             else:
-                lines.append(cur)
-                cur = ch
+                lines.append(cur); cur = ch
         else:
             cur += ch
         if len(lines) >= max_lines:
@@ -57,190 +66,130 @@ def wrap(d, text, f, max_w, max_lines=2):
     return lines
 
 
-def bold(d, xy, text, f, fill=INK, w=2):
-    d.text(xy, text, font=f, fill=fill, stroke_width=w, stroke_fill=fill)
+def text(d, xy, s, f, fill=INK):
+    d.text(xy, s, font=f, fill=fill)
 
 
-def contour(d, seed=0):
-    for i in range(9):
-        pts = []
-        for x in range(-20, 1241, 40):
-            base = 60 + i * 68 + seed
-            y = base + 26 * math.sin((x + i * 90 + seed * 40) / 150.0) + 10 * math.sin((x + i * 40) / 61.0)
-            pts.append((x, y))
-        d.line(pts, fill=(226, 219, 204), width=2)
+def logo(d, x, y, scale=1.0):
+    # small mountain mark
+    pts = [(0, 30), (12, 6), (20, 19), (24, 12), (36, 30)]
+    d.polygon([(x + px * scale, y + py * scale) for px, py in pts], fill=GREEN)
+    d.polygon([(x + 12 * scale, y + 6 * scale), (x + 17 * scale, y + 14 * scale), (x + 12 * scale, y + 17 * scale), (x + 8 * scale, y + 14 * scale)], fill=(134, 239, 172))
+    d.ellipse([x + 30 * scale, y + 2 * scale, x + 35 * scale, y + 7 * scale], fill=GREEN)
 
 
-def frame(week_label, right="GenRank API v2 · SRTM 30m · OpenStreetMap"):
-    img = Image.new("RGB", (1200, 630), PAPER)
+def pill(d, x, y, label, fg, bg, border, f):
+    w = d.textlength(label, font=f) + 32
+    d.rounded_rectangle([x, y, x + w, y + 36], radius=18, fill=bg, outline=border, width=1)
+    d.ellipse([x + 12, y + 14, x + 20, y + 22], fill=fg)
+    text(d, (x + 26, y + 6), label, f, fg)
+    return w
+
+
+def spark(d, course, box, color, fill_alpha=None):
+    x0, y0, x1, y1 = box
+    pts = course.get("profile") or []
+    if not pts:
+        return
+    eles = [p["ele"] for p in pts]
+    minE, maxE = min(eles), max(eles)
+    span = max(maxE - minE, 10)
+    maxKm = max(course.get("dist_km") or 1, 0.01)
+    xy = [(x0 + (p["km"] / maxKm) * (x1 - x0), y1 - ((p["ele"] - minE) / span) * (y1 - y0)) for p in pts]
+    if fill_alpha:
+        d.polygon(xy + [(x1, y1 + 30), (x0, y1 + 30)], fill=fill_alpha)
+    d.line(xy, fill=color, width=5, joint="curve")
+    d.ellipse([xy[-1][0] - 6, xy[-1][1] - 6, xy[-1][0] + 6, xy[-1][1] + 6], fill=color)
+
+
+def base(kicker):
+    img = Image.new("RGB", (1200, 630), WHITE)
     d = ImageDraw.Draw(img)
-    # paper contour + inner card
-    contour(d, 0)
-    d.rounded_rectangle([26, 26, 1174, 604], radius=26, fill=CARD, outline=LINE, width=2)
-    # top accent
-    d.rounded_rectangle([26, 26, 1174, 40], radius=7, fill=INK)
-    # brand
-    d.line([(66, 88), (84, 60), (94, 76), (101, 66), (122, 88)], fill=INK, width=4, joint="curve")
-    d.line([(82, 88), (100, 74), (112, 82)], fill=TERRA, width=3)
-    bold(d, (136, 54), "무릎 괜찮아요?", font(34), INK)
-    d.text((138, 96), "GenRank AI 추천 등산로 · 실제 경사·무릎 하중 분석", font=font(16), fill=MUTED)
-    # right chip
-    chip = f"{week_label} 기준"
-    cw = text_w(d, chip, font(18)) + 34
-    d.rounded_rectangle([1136 - cw, 58, 1136, 94], radius=18, outline=LINE, width=2, fill=PAPER)
-    d.text((1136 - cw + 17, 65), chip, font=font(18), fill=INK2)
-    d.text((1136 - text_w(d, right, font(13)), 104), right, font=font(13), fill=MUTED)
+    logo(d, 58, 44, 0.9)
+    text(d, (98, 42), "Slope", font(30, 800), INK)
+    f = font(19, 700)
+    w = d.textlength(kicker, font=f) + 32
+    d.rounded_rectangle([1200 - 58 - w, 44, 1200 - 58, 80], radius=18, fill=GREEN_SOFT, outline=GREEN_LINE, width=1)
+    d.ellipse([1200 - 58 - w + 12, 58, 1200 - 58 - w + 20, 66], fill=GREEN)
+    text(d, (1200 - 58 - w + 26, 50), kicker, f, (22, 101, 52))
+    d.line([58, 560, 1142, 560], fill=LINE, width=1)
+    text(d, (58, 576), "GenRank API v2 · OpenStreetMap (ODbL) · SRTM 30m · 무릎 하중은 참고용 추정치", font(19, 500), MUTED)
     return img, d
 
 
-def draw_profile(d, course, box):
-    x0, y0, x1, y1 = box
-    pts = course["profile"]
-    eles = [p["ele"] for p in pts]
-    mn, mx = min(eles), max(eles)
-    span = max(mx - mn, 15)
-    dist = max(course["dist_km"], 0.01)
-
-    def X(km):
-        return x0 + (km / dist) * (x1 - x0)
-
-    def Y(e):
-        return y1 - ((e - mn) / span) * (y1 - y0)
-
-    poly = [(X(p["km"]), Y(p["ele"])) for p in pts]
-    # steep window shading
-    sx0, sx1 = X(course["steep_from_km"]), X(course["steep_to_km"])
-    d.rectangle([sx0, y0, max(sx1, sx0 + 3), y1], fill=(244, 226, 214))
-    # area
-    area = [(X(pts[0]["km"]), y1)] + poly + [(X(pts[-1]["km"]), y1)]
-    d.polygon(area, fill=(232, 236, 228))
-    # line
-    for a, b in zip(poly, poly[1:]):
-        d.line([a, b], fill=INK, width=4)
-    # steep stroke
-    steep = [(X(p["km"]), Y(p["ele"])) for p in pts if course["steep_from_km"] - 1e-6 <= p["km"] <= course["steep_to_km"] + 1e-6]
-    for a, b in zip(steep, steep[1:]):
-        d.line([a, b], fill=TERRA, width=5)
-    # axis labels
-    d.text((x0, y1 + 8), "0km", font=font(14), fill=MUTED)
-    d.text((x1 - text_w(d, f"{dist:.1f}km", font(14)), y1 + 8), f"{dist:.1f}km", font=font(14), fill=MUTED)
-    d.text((x0 - 2, y0 - 22), f"{int(round(mx))}m", font=font(14), fill=MUTED)
-    d.text((x0 - 2, y1 - 20), f"{int(round(mn))}m", font=font(14), fill=MUTED)
-
-
-def course_card(c, week_label):
-    img, d = frame(week_label)
-    # eyebrow
-    eyebrow = f"{c['region']}  ·  GenRank {c['cat_name'] or '산 및 등산로'} {c['rank']}위 / {c['total']}  ·  AI 추천 {len(c['quotes'])}곳 응답"
-    d.text((72, 148), eyebrow, font=font(19), fill=SAGE)
-    # title
-    tf = font(64 if len(c["name"]) <= 14 else 54)
-    lines = wrap(d, c["name"], tf, 640, 2)
-    y = 180
+def course_card(c, week):
+    img, d = base("주간 실측 · API v2")
+    cat = "무릎 안전" if c["max_down_pct"] < 12 else ("주의 필요" if c["max_down_pct"] < 25 else "도전 코스")
+    catcol = GREEN if cat == "무릎 안전" else CORAL
+    f = font(20, 750)
+    cw = d.textlength(cat, font=f) + 30
+    d.rounded_rectangle([58, 122, 58 + cw, 158], radius=18, fill=GREEN_SOFT if cat == "무릎 안전" else CORAL_SOFT, outline=GREEN_LINE if cat == "무릎 안전" else (243, 196, 184), width=1)
+    text(d, (72, 128), cat, f, catcol)
+    text(d, (58 + cw + 14, 128), f"{c['region']} · GenRank {c['rank']}위 / {c.get('total') or '–'}", font(20, 550), MUTED)
+    title_f = font(58, 850)
+    lines = wrap(d, c["name"], title_f, 1084, 2)
+    y = 178
     for ln in lines:
-        bold(d, (70, y), ln, tf, INK, w=2)
-        y += int(tf.size * 1.16)
-    # big stat right
-    big = f"−{c['max_down_pct']:.1f}%"
-    bf = font(86)
-    bx = 1128 - text_w(d, big, bf)
-    bold(d, (bx, 164), big, bf, TERRA, w=2)
-    d.text((bx + 4, 262), "최대 내리막 (500m 지속)", font=font(18), fill=MUTED)
-    ang = math.degrees(math.atan(c["max_down_pct"] / 100.0))
-    stat2 = f"경사각 {ang:.1f}°  ·  무릎 하중 {c['knee_load_ratio']:.1f}배"
-    d.text((bx + 4, 290), stat2, font=font(21), fill=INK2)
-    # bottom stats line above chart
-    sy = max(y + 8, 300)
-    ai = ""
-    for e in c.get("ease", []):
-        if e.get("source") != "GenRank AI 설명" and e.get("text"):
-            ai = e["text"].replace("**", "")
-            break
-    if not ai:
-        ai = c.get("entity_desc", "")
-    ai = ai.replace("|", " · ").replace("  ", " ")
-    aif = font(19)
-    budget = 560
-    ai_short = ai
-    while text_w(d, ai_short + "…", aif) > budget and len(ai_short) > 4:
-        ai_short = ai_short[:-1]
-    if ai_short != ai:
-        ai_short = ai_short.rstrip(" ,·~") + "…"
-    d.text((72, sy), "AI의 말", font=font(18), fill=SAGE)
-    d.text((146, sy), f"“{ai_short}”", font=aif, fill=INK2)
-    stats = f"누적 상승 +{c['gain_m']}m   ·   거리 {c['dist_km']:.1f}km ({'편도' if c.get('oneway') else '왕복'})   ·   위험 등급 {c['risk']['label']}   ·   GenRank 점수 {c['score']:.1f}"
-    d.text((72, sy + 36), stats, font=font(19), fill=INK2)
-    # profile
-    draw_profile(d, c, (80, 406, 1120, 536))
-    d.text((80, 582), "실제 OpenStreetMap 보행로 최단 경로 · SRTM 30m 고도 · 500m 지속 구간 평균 경사 · 추정 단면", font=font(13), fill=MUTED)
-    return img
+        text(d, (58, y), ln, title_f, INK)
+        y += 70
+    # metrics row
+    mets = [
+        ("최대 내리막", f"−{c['max_down_pct']:.1f}%", CORAL if c["max_down_pct"] >= 12 else GREEN),
+        ("무릎 하중", f"{c['knee_load_ratio']:.1f}배", CORAL if c["max_down_pct"] >= 12 else GREEN),
+        ("누적 상승", f"+{c['gain_m']}m", INK),
+        ("왕복 예상" if not c.get("oneway") else "편도 예상", f"{c['rt_min']}분", INK),
+    ]
+    mx = 58
+    for k, v, col in mets:
+        d.rounded_rectangle([mx, 330, mx + 196, 452], radius=16, fill=SOFT)
+        text(d, (mx + 18, 344), k, font(19, 600), MUTED)
+        text(d, (mx + 18, 378), v, font(38, 850), col)
+        mx += 208
+    # chart box
+    d.rounded_rectangle([890, 330, 1142, 452], radius=16, fill=SOFT)
+    spark(d, c, (910, 350, 1122, 420), CORAL if c["max_down_pct"] >= 12 else GREEN)
+    text(d, (910, 420), f"{c['dist_km']:.1f}km · {c['avg_grade_pct']:.1f}% 평균", font(17, 600), MUTED)
+    d.rounded_rectangle([58, 478, 1142, 540], radius=14, fill=WHITE, outline=LINE, width=1)
+    text(d, (76, 494), f"{week} · {c['start_name']} → {c['end_name']} · 경사각 {math.degrees(math.atan(c['max_down_pct'] / 100)):.1f}° · {c['window_m']}m 지속 구간", font(21, 600), INK2)
+    img.save(os.path.join(OUT, f"course-{c['slug']}.png"), optimize=True)
 
 
-def generic_card(kicker, title, sub, lines, week_label, extra=None):
-    img, d = frame(week_label)
-    d.text((72, 148), kicker, font=font(20), fill=SAGE)
-    tf = font(64 if len(title) <= 18 else 52)
-    y = 182
-    for ln in wrap(d, title, tf, 1030, 2):
-        bold(d, (70, y), ln, tf, INK, w=2)
-        y += int(tf.size * 1.18)
-    d.text((72, y + 8), sub, font=font(23), fill=INK2)
-    yy = y + 70
-    for ln in lines[:3]:
-        d.text((72, yy), ln, font=font(21), fill=INK2)
-        yy += 36
-    if extra:
-        extra(img, d)
-    d.text((72, 578), "출처: GenRank.com API v2 · OpenStreetMap (ODbL) · SRTM 30m (OpenTopoData) · 무릎 하중 추정식 v1.0", font=font(13), fill=MUTED)
-    return img
+def generic(name, kicker, title, sub, lines, week):
+    img, d = base(kicker)
+    text(d, (58, 130), kicker, font(22, 750), GREEN)
+    tf = font(62, 850)
+    y = 176
+    for ln in wrap(d, title, tf, 1084, 2):
+        text(d, (58, y), ln, tf, INK); y += 76
+    text(d, (58, y + 8), sub, font(25, 550), INK2)
+    y2 = max(y + 78, 380)
+    mx = 58
+    for k, v in lines[:4]:
+        w = 262
+        d.rounded_rectangle([mx, y2, mx + w, y2 + 112], radius=16, fill=SOFT)
+        text(d, (mx + 18, y2 + 14), k, font(19, 600), MUTED)
+        text(d, (mx + 18, y2 + 48), v, font(34, 850), INK)
+        mx += w + 12
+    img.save(os.path.join(OUT, name), optimize=True)
 
 
 def main():
-    meta = SNAP["meta"]
-    week = meta["week_label"]
-    courses = SNAP["courses"]
-    hook = next(c for c in courses if c["slug"] == meta["top_reversal"][0])
-
-    # per-course
-    for c in courses:
-        course_card(c, week).save(os.path.join(OUT, f"course-{c['slug']}.png"), optimize=True)
-
-    # home
-    img, d = frame(week)
-    d.text((72, 146), "지형 분석 리포트 · AI 추천 vs 실제 경사", font=font(20), fill=SAGE)
-    tlines = ["AI가 ‘가볍다’고 추천한 산,", "실제 내리막은 어땠을까요?"]
-    yy = 178
-    for ln in tlines:
-        bold(d, (70, yy), ln, font(58), INK, w=2)
-        yy += 70
-    d.text((72, yy + 4), f"GenRank AI {len(meta['model_names'])}곳 추천 × 실제 보행로 × SRTM 30m 고도 — 한국 산·등산로 {len(courses)}곳", font=font(20), fill=INK2)
-    d.text((72, yy + 40), f"‘부모님과’ 최대 내리막 10% 이하 {sum(1 for c in courses if c['max_down_pct'] <= 10)}곳 · ‘무릎 조심’ 12% 이상 {sum(1 for c in courses if c['max_down_pct'] >= 12)}곳 · 경사 체험관 무료", font=font(19), fill=INK2)
-    bold(d, (72, yy + 78), f"오늘의 경사 주의 코스: {hook['name']}  −{hook['max_down_pct']:.1f}% · 무릎 하중 {hook['knee_load_ratio']:.1f}배 · {hook['ease_level']}개 AI 완만 신호", font(24), TERRA, w=1)
-    draw_profile(d, hook, (80, 420, 1120, 540))
-    d.text((72, 582), "출처: GenRank.com API v2 · OpenStreetMap (ODbL) · SRTM 30m (OpenTopoData) · 무릎 하중 추정식 v1.0", font=font(13), fill=MUTED)
-    img.save(os.path.join(OUT, "home.png"), optimize=True)
-
-    generic_card("코스 탐색", f"등산 코스 {len(courses)}곳,\n경사부터 보세요",
-                 "최대 내리막 경사 · 누적 상승 · 무릎 하중 · AI 추천 근거를 한 화면에서",
-                 ["필터: 전체 · 부모님과 (최대 10%↓) · 무릎 조심 (내리막 12%↑) · 반전 큰 순 · 초보·가벼운 언급",
-                  "코스마다 고도·경사 단면도와 경사 체험관, 무릎 하중 계산기 제공"], week).save(os.path.join(OUT, "courses.png"), optimize=True)
-
-    generic_card("코스 비교", "두세 곳을 나란히 놓고\n고르세요",
-                 "고도 단면 · 최대 내리막 · 무릎 하중을 같은 눈금으로",
-                 ["최대 3곳까지 골라 겹쳐 보는 고도 단면, 항목별 비교표, 가장 완만한 코스 요약",
-                  "북마크·비교 목록은 브라우저 localStorage에만 저장됩니다"], week).save(os.path.join(OUT, "compare.png"), optimize=True)
-
-    generic_card("무릎 건강 가이드", "데이터 출처와\n계산 방법",
-                 "GenRank API v2 · OpenStreetMap · SRTM 30m — 모든 숫자의 근거와 한계",
-                 [f"측정 주 {week} ({meta['week_start']} 에디션) · 방법론 v{meta['methodology_version']} · AI {len(meta['model_names'])}곳",
-                  "최대 내리막 = 500m 지속 구간 평균 · 무릎 하중 = 1.2 + 0.08d + 0.003d² (35% 상한, 참고 추정)"], week).save(os.path.join(OUT, "methodology.png"), optimize=True)
-
-    generic_card("나의 기록", "저장한 코스와\n비교 목록",
-                 "북마크한 산행 코스와 비교 목록을 한 곳에서",
-                 ["카드의 북마크·비교 아이콘으로 담고, 최대 내리막과 무릎 하중을 바로 확인",
-                  "저장 정보는 서버로 전송되지 않고 이 브라우저에만 남습니다"], week).save(os.path.join(OUT, "saved.png"), optimize=True)
-
-    print("OG images:", len(os.listdir(OUT)), "files in", OUT)
+    week = SNAP["meta"]["week_label"]
+    for c in SNAP["courses"]:
+        course_card(c, week)
+    n = len(SNAP["courses"])
+    generic("home.png", "주간 실측 · API v2", "AI가 가볍다고 한 산, 실제 내리막 각도는?", f"GenRank AI 6곳 추천 산·등산로 {n}곳 실제 경사 · 무릎 하중 실측",
+            [("실측 코스", f"{n} 코스"), ("실측 고도", "SRTM 30m"), ("주간 라이브", "API v2"), ("측정 주", week)], week)
+    generic("courses.png", "코스 탐색", f"등산 코스 {n}곳, 하산 경사부터 보세요", "최대 내리막 경사 · 무릎 하중 · 고도 프로필 비교",
+            [("무릎 안전", f"{sum(1 for c in SNAP['courses'] if c['max_down_pct'] < 12)}곳"), ("주의 필요", f"{sum(1 for c in SNAP['courses'] if 12 <= c['max_down_pct'] < 25)}곳"),
+             ("도전 코스", f"{sum(1 for c in SNAP['courses'] if c['max_down_pct'] >= 25)}곳"), ("측정 주", week)], week)
+    generic("compare.png", "코스 비교", "코스 3곳을 나란히 비교하세요", "고도 단면 · 최대 내리막 · 무릎 하중을 한 화면에",
+            [("비교", "최대 3곳"), ("고도 단면", "겹쳐 보기"), ("무릎 하중", "70kg 기준"), ("측정 주", week)], week)
+    generic("methodology.png", "데이터 · 방법론", "이 숫자는 어디서 왔나", "GenRank API v2 · OpenStreetMap · SRTM 30m · 주간 Cron 갱신",
+            [("AI 추천", "GenRank API v2"), ("경로", "OpenStreetMap"), ("고도", "SRTM 30m"), ("측정 주", week)], week)
+    generic("saved.png", "저장한 코스", "저장한 코스와 비교 목록", "저장 정보는 서버로 전송되지 않고 이 브라우저에만 남습니다",
+            [("북마크", "localStorage"), ("비교", "최대 3곳"), ("측정 주", week)], week)
+    print("OG cards:", len(os.listdir(OUT)))
 
 
 if __name__ == "__main__":

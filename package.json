@@ -1,9 +1,9 @@
 {
-  "name": "knee-check",
-  "version": "1.0.0",
+  "name": "slope",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
-  "description": "무릎 괜찮아요? (KneeCheck) — GenRank AI 6곳이 추천한 산·등산로의 실제 보행 경로·SRTM 30m 고도로 최대 내리막 경사와 무릎 하중을 미리 체험하는 지형 분석 웹 서비스",
+  "description": "Slope (슬로프) — GenRank AI 6곳이 추천한 산·등산로 52곳의 실제 보행 경로·SRTM 30m 고도로 최대 내리막 경사와 무릎 하중을 미리 체험하는 지형 분석 웹 서비스",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",

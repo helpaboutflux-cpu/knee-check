@@ -578,6 +578,367 @@
     37.47985,
     127.1766
    ]
+  },
+  {
+   "slug": "jirisan",
+   "name": "지리산 천왕봉 코스",
+   "short": "지리산",
+   "entity": "지리산",
+   "category": "places-travel-mountains",
+   "region": "경남 산청·전남 구례",
+   "start_name": "중산리",
+   "start": [
+    35.31023,
+    127.73791
+   ],
+   "end_name": "천왕봉",
+   "end": [
+    35.33695,
+    127.73059
+   ]
+  },
+  {
+   "slug": "nogodan",
+   "name": "노고단 성삼재 코스",
+   "short": "노고단",
+   "entity": "노고단",
+   "category": "places-travel-mountains",
+   "region": "전남 구례",
+   "start_name": "성삼재휴게소",
+   "start": [
+    35.30609,
+    127.51058
+   ],
+   "end_name": "노고단",
+   "end": [
+    35.29371,
+    127.53213
+   ]
+  },
+  {
+   "slug": "sapasan",
+   "name": "사패산 회룡사 코스",
+   "short": "사패산",
+   "entity": "사패산",
+   "category": "places-travel-mountains",
+   "region": "경기 의정부",
+   "start_name": "회룡사",
+   "start": [
+    37.72013,
+    127.02752
+   ],
+   "end_name": "사패산",
+   "end": [
+    37.72237,
+    127.01044
+   ]
+  },
+  {
+   "slug": "gwanggyosan",
+   "name": "광교산 시루봉 코스",
+   "short": "광교산",
+   "entity": "광교산",
+   "category": "places-travel-mountains",
+   "region": "경기 수원·용인",
+   "start_name": "상광교동",
+   "start": [
+    37.32995,
+    127.0156
+   ],
+   "end_name": "광교산 시루봉",
+   "end": [
+    37.34494,
+    127.03444
+   ]
+  },
+  {
+   "slug": "wolchulsan",
+   "name": "월출산 천황봉 코스",
+   "short": "월출산",
+   "entity": "월출산",
+   "category": "places-travel-mountains",
+   "region": "전남 영암",
+   "start_name": "천황사",
+   "start": [
+    34.77159,
+    126.71631
+   ],
+   "end_name": "천황봉",
+   "end": [
+    34.76662,
+    126.70404
+   ]
+  },
+  {
+   "slug": "baegyangsan",
+   "name": "백암산 백양사·상왕봉 코스",
+   "short": "백암산",
+   "entity": "백암산 (전남 장성)",
+   "category": "places-travel-mountains",
+   "region": "전남 장성",
+   "start_name": "백양사",
+   "start": [
+    35.43951,
+    126.88319
+   ],
+   "end_name": "백암산(상왕봉)",
+   "end": [
+    35.46128,
+    126.86847
+   ]
+  },
+  {
+   "slug": "jangsan",
+   "name": "장산 대천공원 코스",
+   "short": "장산",
+   "entity": "장산",
+   "category": "places-travel-mountains",
+   "region": "부산 해운대",
+   "start_name": "대천공원",
+   "start": [
+    35.18087,
+    129.16767
+   ],
+   "end_name": "장산",
+   "end": [
+    35.19436,
+    129.14501
+   ]
+  },
+  {
+   "slug": "seonginbong",
+   "name": "성인봉 나리분지 코스",
+   "short": "성인봉",
+   "entity": "성인봉",
+   "category": "places-travel-mountains",
+   "region": "경북 울릉",
+   "start_name": "나리분지",
+   "start": [
+    37.52053,
+    130.87126
+   ],
+   "end_name": "성인봉",
+   "end": [
+    37.49801,
+    130.86705
+   ]
+  },
+  {
+   "slug": "uiryeonggil",
+   "name": "북한산 우이령길",
+   "short": "우이령길",
+   "entity": "북한산 우이령길",
+   "category": "places-travel-mountains",
+   "region": "서울 강북·경기 양주",
+   "start_name": "우이분소",
+   "start": [
+    37.66108,
+    127.00679
+   ],
+   "end_name": "교현탐방지원센터",
+   "end": [
+    37.69924,
+    126.97528
+   ],
+   "oneway": true
+  },
+  {
+   "slug": "deoksungsan",
+   "name": "덕숭산 수덕사 코스",
+   "short": "덕숭산",
+   "entity": "덕숭산",
+   "category": "places-travel-mountains",
+   "region": "충남 예산",
+   "start_name": "수덕사",
+   "start": [
+    36.66181,
+    126.6221
+   ],
+   "end_name": "덕숭산",
+   "end": [
+    36.67177,
+    126.62434
+   ]
+  },
+  {
+   "slug": "bisulsan",
+   "name": "비슬산 대견사 코스",
+   "short": "비슬산",
+   "entity": "비슬산",
+   "category": "places-travel-mountains",
+   "region": "대구 달성",
+   "start_name": "대견사",
+   "start": [
+    35.69632,
+    128.52989
+   ],
+   "end_name": "비슬산",
+   "end": [
+    35.7156,
+    128.52318
+   ]
+  },
+  {
+   "slug": "yeongchwisan",
+   "name": "영취산 흥국사 코스",
+   "short": "영취산",
+   "entity": "영취산",
+   "category": "places-travel-mountains",
+   "region": "전남 여수",
+   "start_name": "흥국사",
+   "start": [
+    34.82142,
+    127.70034
+   ],
+   "end_name": "영취산",
+   "end": [
+    34.82053,
+    127.71677
+   ]
+  },
+  {
+   "slug": "goryeosan",
+   "name": "고려산 백련사 코스",
+   "short": "고려산",
+   "entity": "강화 고려산",
+   "category": "places-travel-mountains",
+   "region": "인천 강화",
+   "start_name": "백련사",
+   "start": [
+    37.75078,
+    126.43787
+   ],
+   "end_name": "고려산",
+   "end": [
+    37.74397,
+    126.43721
+   ]
+  },
+  {
+   "slug": "gyeyangsan",
+   "name": "계양산 정상 코스",
+   "short": "계양산",
+   "entity": "계양산",
+   "category": "places-travel-mountains",
+   "region": "인천 계양",
+   "start_name": "계산역",
+   "start": [
+    37.54346,
+    126.72778
+   ],
+   "end_name": "계양산",
+   "end": [
+    37.55314,
+    126.71459
+   ]
+  },
+  {
+   "slug": "geumjeongsan",
+   "name": "금정산 범어사·고당봉 코스",
+   "short": "금정산",
+   "entity": "금정산",
+   "category": "places-travel-mountains",
+   "region": "부산 금정",
+   "start_name": "범어사",
+   "start": [
+    35.28408,
+    129.06867
+   ],
+   "end_name": "고당봉",
+   "end": [
+    35.28015,
+    129.05062
+   ]
+  },
+  {
+   "slug": "hallasan-gwaneumsa",
+   "name": "한라산 관음사 코스",
+   "short": "관음사",
+   "entity": "관음사 코스",
+   "category": "places-travel-mountains",
+   "region": "제주",
+   "start_name": "관음사",
+   "start": [
+    33.42346,
+    126.5587
+   ],
+   "end_name": "백록담",
+   "end": [
+    33.36213,
+    126.53334
+   ]
+  },
+  {
+   "slug": "seoraksan-gwongeumseong",
+   "name": "설악산 권금성 코스",
+   "short": "권금성",
+   "entity": "설악산 국립공원",
+   "category": "places-travel-mountains",
+   "region": "강원 속초",
+   "start_name": "신흥사",
+   "start": [
+    38.17538,
+    128.4847
+   ],
+   "end_name": "권금성",
+   "end": [
+    38.16396,
+    128.48675
+   ]
+  },
+  {
+   "slug": "gyeryongsan-donghaksa",
+   "name": "계룡산 동학사·관음봉 코스",
+   "short": "계룡산",
+   "entity": "계룡산",
+   "category": "places-travel-mountains",
+   "region": "충남 공주",
+   "start_name": "동학사",
+   "start": [
+    36.35324,
+    127.21978
+   ],
+   "end_name": "관음봉",
+   "end": [
+    36.35201,
+    127.20035
+   ]
+  },
+  {
+   "slug": "yongmasan",
+   "name": "용마산 정상 코스",
+   "short": "용마산",
+   "entity": "용마산",
+   "category": "places-travel-mountains",
+   "region": "서울 중랑",
+   "start_name": "용마산역",
+   "start": [
+    37.57348,
+    127.08634
+   ],
+   "end_name": "용마산",
+   "end": [
+    37.57117,
+    127.09571
+   ]
+  },
+  {
+   "slug": "deogyusan-gucheon",
+   "name": "덕유산 구천동·향적봉 코스",
+   "short": "덕유산",
+   "entity": "덕유산",
+   "category": "places-travel-mountains",
+   "region": "전북 무주",
+   "start_name": "구천동탐방지원센터",
+   "start": [
+    35.8954,
+    127.7765
+   ],
+   "end_name": "향적봉",
+   "end": [
+    35.86001,
+    127.74652
+   ]
   }
  ]
 }

@@ -1,16 +1,21 @@
-// SSR rendering for 무릎 괜찮아요? (KneeCheck) — every page is complete HTML without JavaScript.
-import { esc, fmt, int, angleOf, kneeRatio, sparklineSvg, profileSvg, ICONS, contourDecor } from "./svg.js";
+// SSR rendering for Slope (슬로프) — every page is complete HTML without JavaScript.
+import { esc, fmt, int, angleOf, kneeRatio, sparklineSvg, profileSvg, classOf, ICONS, COLORS } from "./svg.js";
 
-export const APP_NAME = "무릎 괜찮아요?";
-export const APP_TAGLINE = "GenRank AI 추천 등산로 · 실제 경사·무릎 하중 분석";
-export const VERSION = "1.0.0";
+export const APP_NAME = "Slope";
+export const APP_NAME_KO = "슬로프";
+export const APP_TAGLINE = "AI 추천 산 · 실제 내리막 경사 실측";
+export const VERSION = "1.1.0";
 
 const NAV = [
-  ["home", "/", "지형 분석"],
   ["courses", "/courses", "코스 탐색"],
-  ["methodology", "/methodology", "무릎 가이드"],
-  ["saved", "/saved", "나의 기록"],
+  ["experience", "/experience", "경사 체험관"],
+  ["match", "/match", "내 무릎 맞춤"],
+  ["compare", "/compare", "비교"],
 ];
+
+export const KNEE_OPTS = [["ok", "괜찮음"], ["sting", "살짝 시큰"], ["protect", "보호 필요"]];
+export const TIME_OPTS = [["2h", "2시간 이내"], ["3h", "3시간 이내"], ["any", "무관"]];
+export const WHO_OPTS = [["solo", "혼자·숙련"], ["parents", "부모님·초보"]];
 
 export function cleanMarkdown(s) {
   let t = String(s || "")
@@ -33,7 +38,6 @@ export function cleanMarkdown(s) {
   return out.join(" · ").trim();
 }
 
-/** Remove a leading duplicate of the course name from an AI quote (e.g. "| 인왕산 | 인왕산 | 쉬움~보통 | …"). */
 export function prettyQuote(text, course) {
   let t = cleanMarkdown(text);
   const names = [course.short, course.entity, course.name].filter(Boolean);
@@ -83,7 +87,53 @@ export function gradeLabel(course) {
 
 export function courseUrl(slug) { return `/course/${encodeURIComponent(slug)}`; }
 
+function downStr(d) {
+  const v = Number(d) || 0;
+  return v < 0.05 ? "0.0%" : `−${fmt(v)}%`;
+}
+
 function absUrl(base, path) { return `${String(base || "").replace(/\/$/, "")}${path}`; }
+
+/* ------------------------------------------------- "내 무릎 맞춤" classifier */
+
+export const MATCH_RULES = {
+  kneeLimit: { ok: 25, sting: 15, protect: 8 },
+  timeLimitMin: { "2h": 120, "3h": 180, any: 99999 },
+  parents: { downMax: 15, rtMax: 180, gainMax: 800 },
+};
+
+export function normalizeMatch(q = {}) {
+  const knee = KNEE_OPTS.some(([k]) => k === q.knee) ? q.knee : "sting";
+  const time = TIME_OPTS.some(([k]) => k === q.time) ? q.time : "2h";
+  const who = WHO_OPTS.some(([k]) => k === q.who) ? q.who : "parents";
+  return { knee, time, who };
+}
+
+/** Split courses into "갈 만한 코스"(safe) vs "피하는 게 좋아요"(avoid) for the chosen knee/time/companion profile. */
+export function matchCourses(courses, q = {}) {
+  const p = normalizeMatch(q);
+  const downLimit = MATCH_RULES.kneeLimit[p.knee];
+  const rtLimit = MATCH_RULES.timeLimitMin[p.time];
+  const good = [], avoid = [];
+  for (const c of courses) {
+    const down = Number(c.max_down_pct) || 0;
+    let ok = down <= downLimit && c.rt_min <= rtLimit;
+    if (ok && p.who === "parents") {
+      const r = MATCH_RULES.parents;
+      ok = down <= r.downMax && c.rt_min <= r.rtMax && c.gain_m <= r.gainMax;
+    }
+    let reason = "";
+    if (down > downLimit) reason = `최대 내리막 ${fmt(down)}%가 기준(${downLimit}% 이하)을 넘어요`;
+    else if (c.rt_min > rtLimit) reason = `${etaText(c.rt_min)}이 원하는 시간(${p.time === "2h" ? "2시간" : "3시간"} 이내)을 넘어요`;
+    else if (p.who === "parents" && c.rt_min > MATCH_RULES.parents.rtMax) reason = "부모님·초보 동행에는 시간이 길어요";
+    else if (p.who === "parents" && c.gain_m > MATCH_RULES.parents.gainMax) reason = `누적 상승 ${int(c.gain_m)}m가 초보 동행에는 부담돼요`;
+    else if (p.who === "parents" && down > MATCH_RULES.parents.downMax) reason = "부모님·초보 동행에는 내리막이 가팔라요";
+    if (ok) good.push(c); else avoid.push({ c, reason });
+  }
+  good.sort((a, b) => a.max_down_pct - b.max_down_pct || a.rt_min - b.rt_min);
+  avoid.sort((a, b) => b.c.max_down_pct - a.c.max_down_pct);
+  return { params: p, downLimit, rtLimit, good, avoid };
+}
 
 /* ------------------------------------------------------------------ layout */
 
@@ -91,8 +141,7 @@ export function clientData(snapshot, base) {
   const data = {
     meta: {
       week: snapshot.meta.week_label, week_start: snapshot.meta.week_start, version: VERSION,
-      base: base || snapshot.meta.site_base || "", formula: snapshot.meta.knee_formula,
-      model_names: snapshot.meta.model_names,
+      base: base || "", formula: snapshot.meta.knee_formula, model_names: snapshot.meta.model_names,
     },
     courses: snapshot.courses.map((c) => ({
       slug: c.slug, name: c.name, short: c.short, region: c.region, entity: c.entity,
@@ -105,12 +154,27 @@ export function clientData(snapshot, base) {
       profile: (c.profile || []).map((p) => [p.km, Math.round(p.ele * 10) / 10, p.slope == null ? 0 : p.slope]),
     })),
   };
-  // JSON inside <script> must not contain "</script"
   return JSON.stringify(data).replace(/</g, "\\u003c");
 }
 
+export function freshnessLine(snapshot, fresh) {
+  const meta = snapshot.meta;
+  if (!fresh) return `GenRank API v2 · 측정 주 ${meta.week_label} (${meta.week_start} 에디션)`;
+  if (fresh.configured && fresh.latest_week_start) {
+    return `GenRank 최신 완료 주 ${fresh.latest_week_label || fresh.latest_week_start} 실시간 확인`;
+  }
+  return `GenRank API v2 · 측정 주 ${meta.week_label} (${meta.week_start} 에디션)`;
+}
+
+function liveBadge(snapshot, fresh, cls = "") {
+  const meta = snapshot.meta;
+  const live = !!(fresh && fresh.ok);
+  const tip = `GenRank API v2 주간 측정 · ${meta.week_label}${live ? " · 최신 주 실시간 확인" : ""}`;
+  return `<span class="live-badge${cls ? " " + cls : ""}" title="${esc(tip)}"><i aria-hidden="true"></i>주간 실측 · API v2</span>`;
+}
+
 export function layout(opts) {
-  const { title, description, canonical, ogImage, jsonLd, content, snapshot, fresh, navActive = "", base, noindex = false, scriptData = "" } = opts;
+  const { title, description, canonical, ogImage, jsonLd, content, snapshot, fresh, navActive = "", base, noindex = false, scriptData = "", page = "home" } = opts;
   const meta = snapshot.meta;
   const freshLine = freshnessLine(snapshot, fresh);
   const ld = (jsonLd || []).map((j) => `<script type="application/ld+json">${JSON.stringify(j).replace(/</g, "\\u003c")}</script>`).join("\n");
@@ -136,51 +200,39 @@ ${noindex ? '<meta name="robots" content="noindex">' : '<meta name="robots" cont
 <meta name="twitter:title" content="${esc(title)}">
 <meta name="twitter:description" content="${esc(description)}">
 <meta name="twitter:image" content="${esc(ogImage)}">
-<meta name="theme-color" content="#F6F1E7">
+<meta name="theme-color" content="#FFFFFF">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="/vendor/fonts/PretendardVariable.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/styles.css?v=1">
+<link rel="stylesheet" href="/styles.css?v=12">
 ${ld}
 </head>
-<body class="page-${esc(opts.page || "home")}">
+<body class="page-${esc(page)}">
 <a class="skip" href="#main">본문으로 건너뛰기</a>
 ${topbar(navActive, snapshot, fresh)}
-${fresh && fresh.up_to_date === false ? `<div class="fresh-banner wrap" role="status">GenRank에 새 측정 주(<strong>${esc(fresh.latest_week_label || fresh.latest_week_start)}</strong>)가 올라왔어요. 이 화면은 <strong>${esc(meta.week_label)}</strong> 스냅샷 기준이며, 다음 스냅샷 갱신 때 반영됩니다.</div>` : ""}
+${fresh && fresh.up_to_date === false ? `<div class="fresh-banner wrap" role="status">GenRank에 새 측정 주(<strong>${esc(fresh.latest_week_label || fresh.latest_week_start)}</strong>)가 올라왔어요. 이 화면은 <strong>${esc(meta.week_label)}</strong> 스냅샷 기준이며, 다음 주간 갱신 때 반영됩니다.</div>` : ""}
 <main id="main">
 ${content}
 </main>
 ${footer(snapshot, freshLine)}
-${scriptData ? `<script type="application/json" id="knee-data">${scriptData}</script>` : ""}
-<script src="/app.js?v=1" defer></script>
+${scriptData ? `<script type="application/json" id="slope-data">${scriptData}</script>` : ""}
+<script src="/app.js?v=12" defer></script>
 </body>
 </html>`;
 }
 
-export function freshnessLine(snapshot, fresh) {
-  const meta = snapshot.meta;
-  if (!fresh) return `GenRank API v2 · 측정 주 ${meta.week_label} (${meta.week_start} 에디션)`;
-  if (fresh.configured && fresh.latest_week_start) {
-    return `GenRank 최신 완료 주 ${fresh.latest_week_label || fresh.latest_week_start} 실시간 확인`;
-  }
-  return `GenRank API v2 · 측정 주 ${meta.week_label} (${meta.week_start} 에디션)`;
-}
-
 function topbar(navActive, snapshot, fresh) {
-  const meta = snapshot.meta;
-  const links = NAV.map(([k, href, label]) => `<a class="nav-link${navActive === k ? " is-active" : ""}" href="${href}"${navActive === k ? ' aria-current="page"' : ""}>${label}</a>`).join("");
+  const links = NAV.map(([k, href, label]) => `<a class="nav-link${navActive === k ? " is-active" : ""}" href="${href}"${navActive === k ? ' aria-current="page"' : ""}>${label}${k === "compare" ? ' <span class="cmp-badge" id="cmp-count" hidden>0</span>' : ""}</a>`).join("");
   return `<header class="topbar">
   <div class="topbar-inner wrap">
-    <a class="brand" href="/" aria-label="${APP_NAME} 홈">
-      <span class="brand-mark">${ICONS.mountain}</span>
-      <span class="brand-text"><strong>${APP_NAME}</strong><small>${APP_TAGLINE}</small></span>
-    </a>
-    <nav class="main-nav" aria-label="주요 메뉴">${links}<a class="nav-link${navActive === "compare" ? " is-active" : ""}" href="/compare">비교 <span class="cmp-badge" id="cmp-count" hidden>0</span></a></nav>
+    <a class="brand" href="/" aria-label="${APP_NAME} 홈">${ICONS.logo}<span class="brand-word">Slope</span></a>
+    <nav class="main-nav" id="main-nav" aria-label="주요 메뉴">${links}</nav>
     <div class="topbar-tools">
-      <span class="week-chip" title="GenRank 측정 주">${esc(meta.week_label)}</span>
       <form class="search" action="/courses" method="get" role="search">
         <span class="search-ic">${ICONS.search}</span>
         <input type="search" name="q" placeholder="산 이름 또는 코스 검색" aria-label="산 이름 또는 코스 검색" autocomplete="off">
       </form>
+      <a class="tool-link tool-search" href="/courses" aria-label="코스 검색">${ICONS.search}</a>
+      <button type="button" class="tool-link menu-btn" id="menu-btn" aria-label="메뉴 열기" aria-expanded="false" aria-controls="main-nav">${ICONS.menu}</button>
     </div>
   </div>
 </header>`;
@@ -190,21 +242,22 @@ function footer(snapshot, freshLine) {
   const meta = snapshot.meta;
   return `<footer class="site-footer">
   <div class="wrap footer-inner">
-    <div class="footer-col">
-      <strong>${APP_NAME}</strong>
-      <p>AI 추천 등산로의 실제 보행 경로와 고도를 겹쳐, 내리막 경사와 무릎 하중을 미리 체험하는 지형 분석 서비스입니다.</p>
+    <div class="footer-col footer-brand">
+      <a class="brand" href="/">${ICONS.logo}<span class="brand-word">Slope</span></a>
+      <p>AI가 추천한 산의 실제 보행 경로와 고도를 겹쳐, 내리막 경사와 무릎 하중을 미리 확인하는 하산 안전 서비스입니다.</p>
     </div>
     <div class="footer-col">
       <span class="foot-k">데이터 출처</span>
-      <p>출처: <a href="https://www.genrank.com/ko-kr/c/places-travel-mountains" target="_blank" rel="noopener">GenRank.com</a> API v2 (${esc(meta.week_label)} · ${esc(meta.week_start)} 에디션 · 방법론 v${esc(meta.methodology_version)}) · 지도 데이터 © OpenStreetMap contributors (ODbL) · 고도 SRTM 30m (OpenTopoData) / Open-Meteo Elevation</p>
+      <p><a href="https://www.genrank.com/ko-kr/c/places-travel-mountains" target="_blank" rel="noopener">GenRank.com</a> API v2 (${esc(meta.week_label)} · ${esc(meta.week_start)} 에디션 · 방법론 v${esc(meta.methodology_version)}) · 지도 데이터 © OpenStreetMap contributors (ODbL) · 고도 ${esc((meta.elev_sources || ["SRTM 30m"]).join(" / "))}</p>
     </div>
     <div class="footer-col">
       <span class="foot-k">측정 주 · 갱신</span>
-      <p>${esc(freshLine)} · 스냅샷 ${esc(meta.week_label)} (${esc(meta.week_start)}~) · <a href="/methodology">계산 방법과 한계</a> · <a href="/sitemap.xml">사이트맵</a></p>
+      <p>${esc(freshLine)} · 주간 자동 갱신(Cron) · <a href="/methodology">데이터·방법론</a> · <a href="/sitemap.xml">사이트맵</a></p>
+      <p class="foot-links"><a href="/courses">코스 탐색</a> · <a href="/match">내 무릎 맞춤</a> · <a href="/experience">경사 체험관</a> · <a href="/compare">비교</a></p>
     </div>
   </div>
   <div class="wrap footer-base">
-    <span>무릎 부하 추정식 v1.0 · 참고용 추정치이며 의학적 진단이 아닙니다.</span>
+    <span>무릎 하중은 참고용 추정치이며 의학적 진단이 아닙니다.</span>
     <span>© 2026 ${APP_NAME}</span>
   </div>
 </footer>`;
@@ -212,32 +265,35 @@ function footer(snapshot, freshLine) {
 
 /* ------------------------------------------------------------- course card */
 
-export function courseCard(c, opts = {}) {
+export function courseCard(c) {
   const down = Number(c.max_down_pct);
-  const hot = down >= 12;
-  const ai = aiLine(c);
-  return `<article class="card course-card" data-slug="${esc(c.slug)}" data-down="${down}" data-rev="${c.reversal_score}" data-ease="${c.ease_level}" data-rank="${c.rank}" data-name="${esc(c.name)}" data-region="${esc(c.region)}">
-    <div class="card-top">
-      <span class="region">${ICONS.pin}${esc(c.region)}</span>
-      <span class="rank-pill">GenRank ${c.rank}위</span>
+  const cls = classOf(down);
+  const hot = cls.key !== "safe";
+  return `<article class="ccard" data-slug="${esc(c.slug)}" data-down="${down}" data-cat="${cls.key}" data-rev="${c.reversal_score}" data-rank="${c.rank}" data-ease="${c.ease_level}" data-name="${esc(c.name)}" data-region="${esc(c.region)}">
+    <div class="ccard-top">
+      <h3 class="ccard-title"><a href="${courseUrl(c.slug)}">${esc(c.name)}</a></h3>
+      <span class="ccard-spark">${sparklineSvg(c)}</span>
     </div>
-    <h3 class="card-title"><a href="${courseUrl(c.slug)}">${esc(c.name)}</a></h3>
-    <p class="card-ai"><span class="ai-tag">AI</span><span>${esc(ai)}</span></p>
-    <div class="card-metrics">
-      <div class="metric"><span class="m-k">최대 내리막</span><span class="m-v ${hot ? "is-hot" : "is-cool"}">${fmt(down, 1)}%</span></div>
-      <div class="metric"><span class="m-k">누적 상승</span><span class="m-v">${int(c.gain_m)}m</span></div>
-      <div class="metric metric-spark">${sparklineSvg(c)}</div>
+    <div class="ccard-tags">
+      <span class="tag tag-${cls.key}"><i aria-hidden="true"></i>${cls.label}</span>
+      <span class="ccard-sep">·</span>
+      <span class="ccard-sub">하산 ${fmt(c.dist_km)}km · ${esc(c.region)}</span>
     </div>
-    <div class="card-foot">
-      <span class="risk-chip risk-${riskClass(c.risk.key)}">${esc(c.risk.label)}</span>
-      <span class="ratio">무릎 하중 ${fmt(c.knee_load_ratio, 1)}배</span>
-      <span class="card-actions">
-        <button type="button" class="icon-btn js-save" data-slug="${esc(c.slug)}" aria-label="${esc(c.name)} 내 코스에 저장" title="내 코스에 저장" aria-pressed="false">${ICONS.bookmark}</button>
-        <button type="button" class="icon-btn js-compare" data-slug="${esc(c.slug)}" aria-label="${esc(c.name)} 비교에 담기" title="비교에 담기" aria-pressed="false">${ICONS.compare}</button>
-        <a class="card-go" href="${courseUrl(c.slug)}" aria-label="${esc(c.name)} 자세히 보기">${ICONS.arrow}</a>
-      </span>
+    <dl class="ccard-metrics">
+      <div><dt>평균 경사도</dt><dd>${fmt(c.avg_grade_pct)}%</dd></div>
+      <div><dt>최대 경사</dt><dd class="${hot ? "is-hot" : "is-safe"}">${fmt(down)}%</dd></div>
+      <div class="ccard-ratio"><dt>무릎 하중</dt><dd>${fmt(c.knee_load_ratio)}배</dd></div>
+    </dl>
+    <div class="ccard-foot">
+      <span class="ccard-rank">GenRank ${c.rank}위</span>
+      <button type="button" class="icon-btn js-save" data-slug="${esc(c.slug)}" aria-label="${esc(c.name)} 저장" title="저장" aria-pressed="false">${ICONS.bookmark}</button>
+      <button type="button" class="icon-btn js-compare" data-slug="${esc(c.slug)}" aria-label="${esc(c.name)} 비교에 담기" title="비교에 담기" aria-pressed="false">${ICONS.compare}</button>
     </div>
   </article>`;
+}
+
+function sortedRecommended(courses) {
+  return courses.slice().sort((a, b) => b.reversal_score - a.reversal_score);
 }
 
 /* -------------------------------------------------------------------- home */
@@ -245,109 +301,119 @@ export function courseCard(c, opts = {}) {
 export function renderHome(snapshot, fresh, base) {
   const meta = snapshot.meta;
   const courses = snapshot.courses;
-  const hook = courses.find((c) => c.slug === meta.top_reversal[0]) || courses[0];
-  const parentsN = courses.filter((c) => c.max_down_pct <= 10).length;
-  const kneeN = courses.filter((c) => c.max_down_pct >= 12).length;
-  const beginnerN = courses.filter((c) => c.ease_level >= 1).length;
-  const hookQuote = hook.ease && hook.ease.length ? shortQuote(prettyQuote(hook.ease[0].text, hook), 86) : shortQuote(hook.entity_desc, 86);
+  const hook = courses.find((c) => c.slug === "inwangsan") || courses.find((c) => c.slug === meta.top_reversal[0]) || courses[0];
+  const rec = sortedRecommended(courses);
+  const nSafe = courses.filter((c) => c.max_down_pct < 12).length;
+  const nCare = courses.filter((c) => c.max_down_pct >= 12 && c.max_down_pct < 25).length;
+  const nHard = courses.filter((c) => c.max_down_pct >= 25).length;
   const canonical = absUrl(base, "/");
   const ogImage = absUrl(base, "/og/home.png");
-  const title = "무릎 괜찮아요? — AI가 추천한 산, 실제 내리막 경사·무릎 하중 미리 체험";
-  const description = `GenRank AI 6곳이 추천한 한국 산·등산로 ${courses.length}곳을 실제 보행 경로·SRTM 30m 고도로 분석했습니다. ${meta.week_label} 기준: AI가 ‘가볍다’고 한 ${hook.name}, 실제 최대 내리막 ${fmt(hook.max_down_pct)}%·추정 무릎 하중 ${fmt(hook.knee_load_ratio)}배. 코스별 경사 단면도와 경사 체험관을 무료로 확인하세요.`;
+  const title = "Slope (슬로프) — AI가 가볍다고 한 산, 실제 내리막 각도는?";
+  const description = `GenRank AI 6곳이 추천한 한국 산·등산로 ${courses.length}곳을 실제 보행 경로와 SRTM 30m 고도로 분석했습니다. ${meta.week_label} 기준 ${hook.name} 최대 내리막 ${fmt(hook.max_down_pct)}%(${fmt(angleOf(hook.max_down_pct))}°)·무릎 하중 ${fmt(hook.knee_load_ratio)}배. 내 무릎·체력 맞춤 필터로 안전한 하산 코스를 찾아보세요.`;
 
   const jsonLd = [
     {
-      "@context": "https://schema.org", "@type": "WebApplication", name: APP_NAME, url: canonical,
+      "@context": "https://schema.org", "@type": "WebApplication", name: APP_NAME, alternateName: "슬로프", url: canonical,
       description, applicationCategory: "TravelApplication", operatingSystem: "Web", browserRequirements: "HTML5",
       inLanguage: "ko", isAccessibleForFree: true, dateModified: meta.generated_at,
       offers: { "@type": "Offer", price: "0", priceCurrency: "KRW" },
-      creator: { "@type": "Person", name: "김민중" },
+      publisher: { "@type": "Organization", name: "Slope" },
       isBasedOn: "https://www.genrank.com/ko-kr/c/places-travel-mountains",
       citation: `GenRank.com API v2 · ${meta.week_label} · ${meta.week_start} 에디션 · 방법론 v${meta.methodology_version}`,
     },
     {
-      "@context": "https://schema.org", "@type": "ItemList", name: `AI 추천 산행 코스 ${courses.length}곳 — 최대 내리막 경사 분석`,
+      "@context": "https://schema.org", "@type": "ItemList", name: `AI 추천 산행 코스 ${courses.length}곳 — 실제 내리막 경사 분석`,
       numberOfItems: courses.length,
-      itemListElement: courses.slice(0, 10).map((c, i) => ({
+      itemListElement: rec.slice(0, 10).map((c, i) => ({
         "@type": "ListItem", position: i + 1, url: absUrl(base, courseUrl(c.slug)), name: `${c.name} — 최대 내리막 ${fmt(c.max_down_pct)}%`,
       })),
     },
   ];
 
-  const cards = courses.map((c) => courseCard(c)).join("\n");
+  const cards = rec.map((c) => courseCard(c)).join("\n");
 
   const content = `
-<section class="hero wrap">
-  <div class="hero-copy">
-    <p class="eyebrow"><span class="eb-dot"></span>지형 분석 리포트 · AI 추천 vs 실제 경사</p>
-    <h1>AI가 ‘가볍다’고 추천한 산,<br><em>실제 내리막</em>은 어땠을까요?</h1>
-    <p class="lead">GenRank가 집계한 AI 6곳의 등산 추천과, OpenStreetMap 실제 보행로를 따라 잰 SRTM 30m 고도 단면을 겹쳤습니다. AI가 ‘초보·완만’이라 말한 코스의 내리막 500m 경사도와 무릎에 걸리는 하중을, 먼저 걸어 보기 전에 숫자로 확인하세요.</p>
-    <div class="hero-cta">
-      <a class="btn btn-primary" href="#courses">코스 분석 시작하기 ${ICONS.arrow}</a>
-      <a class="btn btn-ghost" href="${courseUrl(hook.slug)}#experience">경사 체험관 열기</a>
+<section class="hero">
+  <div class="wrap hero-grid">
+    <div class="hero-copy">
+      <p class="hero-badge"><i aria-hidden="true"></i>내리막 경사 실측 검증 서비스</p>
+      <h1>AI가 가볍다고 한 산,<br>실제 내리막 각도는?</h1>
+      <p class="hero-lead">AI 분석과 실측 데이터로 내 무릎에 부담 없는 안전한 하산 코스를 찾아보세요.</p>
+      <div class="hero-cta">
+        <a class="btn btn-primary btn-lg" href="/courses">코스 찾기</a>
+        <a class="btn btn-outline btn-lg" href="/experience">경사 체험관</a>
+      </div>
+      <dl class="hero-stats">
+        <div><dt>${courses.length} 코스</dt><dd>검증 완료 코스</dd></div>
+        <div><dt>실측 고도</dt><dd>SRTM 30m 경사도 측정</dd></div>
+        <div><dt>주간 라이브</dt><dd>GenRank API v2 주간 갱신</dd></div>
+      </dl>
     </div>
-    <dl class="hero-facts">
-      <div><dt>분석 코스</dt><dd>${courses.length}<small>곳</small></dd></div>
-      <div><dt>AI 추천 질문</dt><dd>${meta.questions.length}<small>개</small></dd></div>
-      <div><dt>AI 표면</dt><dd>${meta.model_names.length}<small>곳</small></dd></div>
-      <div><dt>측정 주</dt><dd>${esc(meta.week_label)}</dd></div>
-    </dl>
+    <div class="hero-visual">
+      <div class="hero-art"><img src="/assets/hero.webp" width="1000" height="825" alt="계단식 산과 등산화 클레이 일러스트" fetchpriority="high"></div>
+      ${liveBadge(snapshot, fresh, "hero-live")}
+      <div class="hero-float" aria-label="${esc(hook.name)} 최고 내리막 경사도 ${fmt(hook.max_down_pct)}%, 무릎 하중 ${fmt(hook.knee_load_ratio)}배">
+        <span class="hero-float-spark">${sparklineSvg(hook, 96, 38)}</span>
+        <strong>−${fmt(hook.max_down_pct)}% · ${fmt(hook.knee_load_ratio)}x</strong>
+        <span>최고 내리막 경사도 · ${esc(hook.short)}</span>
+      </div>
+    </div>
   </div>
-  <aside class="hook-card" aria-labelledby="hook-title">
-    <div class="hook-head"><span class="kicker">오늘의 경사 주의 코스</span><span class="rank-pill">GenRank 산·등산로 ${hook.rank}위</span></div>
-    <h2 class="hook-title" id="hook-title"><a href="${courseUrl(hook.slug)}">${esc(hook.name)}</a></h2>
-    <p class="hook-region">${esc(hook.region)} · 최대 반전 지수 ${fmt(hook.reversal_score, 0)}</p>
-    <div class="hook-profile">${profileSvg(hook, { width: 640, height: 236 })}</div>
-    <p class="hook-quote"><span class="q-tag">AI의 말</span>“${esc(hookQuote)}”</p>
-    <dl class="hook-stats">
-      <div><dt>최대 내리막</dt><dd class="is-hot">−${fmt(hook.max_down_pct)}%<small>${fmt(angleOf(hook.max_down_pct))}° · 500m</small></dd></div>
-      <div><dt>누적 상승</dt><dd>+${int(hook.gain_m)}m</dd></div>
-      <div><dt>추정 무릎 하중</dt><dd>${fmt(hook.knee_load_ratio)}배</dd></div>
-      <div><dt>${gradeLabel(hook)} 예상 시간</dt><dd>${etaText(hook.rt_min)}</dd></div>
-    </dl>
-    <a class="btn btn-primary btn-block" href="${courseUrl(hook.slug)}#experience">경사 체험관에서 직접 느껴보기 ${ICONS.arrow}</a>
-  </aside>
 </section>
 
 <section class="wrap section" id="courses">
   <div class="section-head">
-    <div><p class="eyebrow">코스 목록</p><h2>내 몸에 맞는 산행을 고르세요</h2></div>
-    <p class="section-note">최대 내리막은 정상까지 올라간 길을 그대로 내려올 때 가장 가파른 <strong>${hook.window_m}m 지속 구간</strong>의 평균 경사입니다. 칩을 누르면 바로 걸러지고 정렬됩니다.</p>
+    <h2>추천 하산 코스</h2>
+    <a class="section-more" href="/courses">전체 ${courses.length}개 코스 보기 ${ICONS.arrow}</a>
   </div>
-  <div class="filter-row" role="group" aria-label="내 몸 필터">
-    <button type="button" class="chip is-active" data-filter="all" aria-pressed="true">전체 <b>${courses.length}</b></button>
-    <button type="button" class="chip" data-filter="parents" aria-pressed="false">부모님과 (최대 10%↓) <b>${parentsN}</b></button>
-    <button type="button" class="chip" data-filter="knee" aria-pressed="false">무릎 조심 (내리막 12%↑) <b>${kneeN}</b></button>
-    <button type="button" class="chip" data-filter="reversal" aria-pressed="false">반전 큰 순</button>
-    <button type="button" class="chip" data-filter="beginner" aria-pressed="false">초보·가벼운 언급 <b>${beginnerN}</b></button>
+  <div class="chip-row" role="group" aria-label="코스 분류">
+    <button type="button" class="chip is-active" data-filter="all" aria-pressed="true">전체</button>
+    <button type="button" class="chip" data-filter="safe" aria-pressed="false">무릎 안전</button>
+    <button type="button" class="chip" data-filter="care" aria-pressed="false">주의 필요</button>
+    <button type="button" class="chip" data-filter="hard" aria-pressed="false">도전 코스</button>
   </div>
-  <p class="filter-status" id="filter-status" aria-live="polite">${courses.length}개 코스 · 최대 내리막 10% 이하 ${parentsN}곳 · 12% 이상 ${kneeN}곳</p>
-  <div class="grid" id="course-grid">
+  <p class="filter-status" id="filter-status" aria-live="polite">${courses.length}개 코스 · 무릎 안전 ${nSafe} · 주의 필요 ${nCare} · 도전 ${nHard}</p>
+  <div class="course-grid" id="course-grid">
 ${cards}
   </div>
 </section>
 
+<section class="wrap section">
+  <div class="match-band">
+    <div class="match-band-copy">
+      <p class="eyebrow">내 무릎·체력 맞춤 필터</p>
+      <h2>내 무릎 상태에 맞는 코스만 골라 드려요</h2>
+      <p>무릎 상태(괜찮음 / 살짝 시큰 / 보호 필요), 원하는 시간(2시간·3시간 이내), 동행(혼자·숙련 / 부모님·초보)을 고르면 <strong>갈 만한 코스</strong>와 <strong>피하는 게 좋아요</strong>로 바로 나눠 보여 드립니다.</p>
+      <div class="match-band-chips" aria-hidden="true">
+        <span>무릎 상태</span><span>원하는 시간</span><span>동행</span>
+      </div>
+      <a class="btn btn-primary" href="/match">맞춤 코스 추천 받기</a>
+    </div>
+    <div class="match-band-art"><img src="/assets/match.webp" width="1000" height="562" alt="초록 산과 운동화 클레이 일러스트" loading="lazy"></div>
+  </div>
+</section>
+
 <section class="wrap section section-steps">
-  <div class="section-head"><div><p class="eyebrow">다음 행동 3단계</p><h2>오늘 산행 전에 이렇게 써 보세요</h2></div></div>
+  <div class="section-head"><h2>이렇게 쓰면 좋아요</h2></div>
   <ol class="steps">
-    <li class="step-card"><span class="step-n">1</span><h3>내 몸에 맞는 코스 고르기</h3><p>위 필터에서 <strong>부모님과</strong> 또는 <strong>무릎 조심</strong>을 누르면 최대 내리막 기준으로 코스가 걸러집니다. <a href="#courses">코스 목록으로</a></p></li>
-    <li class="step-card"><span class="step-n">2</span><h3>경사 체험관에서 직접 느끼기</h3><p>코스 상세에서 <strong>최대 내리막</strong>을 슬라이더나 스마트폰 기울기 센서로 맞춰 보고, 각도·무릎 하중을 눈으로 확인하세요. <a href="${courseUrl(hook.slug)}#experience">${esc(hook.short)} 체험관</a></p></li>
-    <li class="step-card"><span class="step-n">3</span><h3>저장하고 나란히 비교하기</h3><p>카드의 북마크·비교 버튼으로 후보를 담고, <a href="/compare">비교 화면</a>에서 고도 단면과 무릎 하중을 나란히 봅니다.</p></li>
+    <li class="step"><span class="step-n">1</span><h3>코스 찾기</h3><p>최대 내리막 경사와 무릎 하중을 보고 오늘 걸을 수 있는 코스를 고릅니다.</p></li>
+    <li class="step"><span class="step-n">2</span><h3>경사 체험관</h3><p>최대 내리막 각도를 슬라이더나 폰 기울기 센서로 직접 맞춰 보고, 내 몸무게로 무릎에 걸리는 하중을 확인합니다.</p></li>
+    <li class="step"><span class="step-n">3</span><h3>비교하고 저장</h3><p>후보 코스 3곳까지 비교표에 담아 고도 단면과 무릎 하중을 나란히 봅니다.</p></li>
   </ol>
 </section>
 
-<section class="wrap section section-how">
+<section class="wrap section">
   <div class="how-card">
     <div>
       <p class="eyebrow">이 숫자는 어디서 왔나</p>
       <h2>AI 추천은 GenRank에서, 경사는 실제 지형에서</h2>
-      <p>AI 추천 순위·응답 원문·인용 출처는 <a href="https://www.genrank.com/ko-kr/c/places-travel-mountains" target="_blank" rel="noopener">GenRank.com API v2</a>의 <strong>${esc(meta.week_label)}</strong> 측정 결과 그대로입니다. 경사 단면은 각 코스의 실제 들머리→정상 보행로(OpenStreetMap)를 따라 SRTM 30m 고도를 샘플링해 계산했습니다. 가짜 수치나 임의 보정은 없습니다.</p>
+      <p>AI 추천 순위·응답 원문·인용 출처는 <a href="https://www.genrank.com/ko-kr/c/places-travel-mountains" target="_blank" rel="noopener">GenRank.com API v2</a>의 <strong>${esc(meta.week_label)}</strong> 측정 결과 그대로입니다. 경사 프로필은 각 코스의 실제 들머리→정상 보행로(OpenStreetMap)를 따라 SRTM 30m 고도를 샘플링해 계산했습니다. 가짜 수치나 임의 보정은 없습니다.</p>
       <p class="how-links"><a href="/methodology">데이터 출처·공식·한계 자세히 보기 ${ICONS.arrow}</a></p>
     </div>
     <ul class="how-list">
-      <li><strong>GenRank API v2</strong><span>산 및 등산로 ${esc(meta.categories["places-travel-mountains"].total)}곳 순위 · 질문 ${meta.questions.length}개 × AI ${meta.model_names.length}곳 응답 원문 <em>(측정 주 ${esc(meta.week_label)})</em></span></li>
-      <li><strong>OpenStreetMap 보행로</strong><span>들머리에서 정상까지 실제 way 연결 그래프 최단 경로 — 계단·임도를 포함한 보행 가능 경로</span></li>
-      <li><strong>SRTM 30m 고도</strong><span>경로를 16~30개 지점으로 나눠 받은 실제 표고. 500m 지속 구간의 평균 기울기를 경사도(%)로 사용</span></li>
+      <li><strong>GenRank API v2</strong><span>산 및 등산로 ${esc(meta.categories["places-travel-mountains"].total)}곳 순위 · 질문 ${meta.questions.length}개 × AI ${meta.model_names.length}곳 응답 원문 <em>(${esc(meta.week_label)})</em></span></li>
+      <li><strong>OpenStreetMap 보행로</strong><span>들머리에서 정상까지 실제 보행 way 연결 그래프 최단 경로</span></li>
+      <li><strong>SRTM 30m 고도</strong><span>경로를 16~30개 지점으로 나눠 실측 표고를 샘플링 · ${hooksWindowText(hook)}</span></li>
       <li><strong>무릎 하중 추정식</strong><span>평지 1.2배 기준, 내리막 경사도 d%에 0.08·d + 0.003·d² 가산 (35% 상한) — 참고용 추정치</span></li>
     </ul>
   </div>
@@ -359,6 +425,10 @@ ${cards}
   });
 }
 
+function hooksWindowText(hook) {
+  return `${hook.window_m}m 지속 구간 평균 경사로 최대 내리막 계산`;
+}
+
 /* ----------------------------------------------------------------- courses */
 
 export function renderCourses(snapshot, fresh, base, query = "") {
@@ -366,16 +436,20 @@ export function renderCourses(snapshot, fresh, base, query = "") {
   const q = String(query || "").trim();
   const qn = q.replace(/\s+/g, "").toLowerCase();
   const list = qn ? snapshot.courses.filter((c) => [c.name, c.short, c.region, c.entity, c.start_name, c.end_name, c.entity_desc].join(" ").replace(/\s+/g, "").toLowerCase().includes(qn)) : snapshot.courses;
-  const cards = list.map((c) => courseCard(c)).join("\n");
+  const sorted = sortedRecommended(list);
+  const cards = sorted.map((c) => courseCard(c)).join("\n");
   const canonical = absUrl(base, "/courses");
-  const title = `등산 코스 ${snapshot.courses.length}곳 — 최대 내리막 경사·무릎 하중 분석 | ${APP_NAME}`;
+  const title = `코스 탐색 — 등산 코스 ${snapshot.courses.length}곳 최대 내리막 경사·무릎 하중 | ${APP_NAME}`;
   const description = `AI가 추천한 한국 산·등산로 ${snapshot.courses.length}곳의 실제 최대 내리막 경사, 누적 상승, 무릎 하중을 한 화면에서 비교하세요. ${meta.week_label} GenRank 측정 기준.`;
   const jsonLd = [{ "@context": "https://schema.org", "@type": "CollectionPage", name: `등산 코스 ${snapshot.courses.length}곳 경사 분석`, url: canonical, description, isPartOf: { "@type": "WebApplication", name: APP_NAME, url: absUrl(base, "/") } }];
+  const nSafe = list.filter((c) => c.max_down_pct < 12).length;
+  const nCare = list.filter((c) => c.max_down_pct >= 12 && c.max_down_pct < 25).length;
+  const nHard = list.filter((c) => c.max_down_pct >= 25).length;
   const content = `
 <section class="wrap page-head">
-  <p class="eyebrow"><a href="/">지형 분석</a> / 코스 탐색</p>
-  <h1>등산 코스 ${snapshot.courses.length}곳, 경사부터 보세요</h1>
-  <p class="lead">AI가 ‘가볍다’고 말한 순간과 실제 내리막 경사가 얼마나 다른지, 코스마다의 고도 단면·무릎 하중과 함께 비교합니다.</p>
+  <p class="eyebrow"><a href="/">홈</a> / 코스 탐색</p>
+  <h1>등산 코스 ${snapshot.courses.length}곳, 하산 경사부터 보세요</h1>
+  <p class="lead">AI가 ‘가볍다’고 말한 순간과 실제 내리막 경사가 얼마나 다른지, 코스마다의 고도·경사 프로필과 무릎 하중과 함께 비교합니다.</p>
   <form class="search search-big" action="/courses" method="get" role="search">
     <span class="search-ic">${ICONS.search}</span>
     <input type="search" name="q" value="${esc(q)}" placeholder="산 이름 또는 코스 검색 (예: 인왕산, 성판악)" aria-label="코스 검색" autocomplete="off">
@@ -383,17 +457,110 @@ export function renderCourses(snapshot, fresh, base, query = "") {
   </form>
 </section>
 <section class="wrap section section-courses">
-  <div class="filter-row" role="group" aria-label="내 몸 필터">
-    <button type="button" class="chip is-active" data-filter="all" aria-pressed="true">전체 <b>${list.length}</b></button>
-    <button type="button" class="chip" data-filter="parents" aria-pressed="false">부모님과 (최대 10%↓)</button>
-    <button type="button" class="chip" data-filter="knee" aria-pressed="false">무릎 조심 (내리막 12%↑)</button>
-    <button type="button" class="chip" data-filter="reversal" aria-pressed="false">반전 큰 순</button>
-    <button type="button" class="chip" data-filter="beginner" aria-pressed="false">초보·가벼운 언급</button>
+  <div class="chip-row" role="group" aria-label="코스 분류">
+    <button type="button" class="chip is-active" data-filter="all" aria-pressed="true">전체</button>
+    <button type="button" class="chip" data-filter="safe" aria-pressed="false">무릎 안전 <b>${nSafe}</b></button>
+    <button type="button" class="chip" data-filter="care" aria-pressed="false">주의 필요 <b>${nCare}</b></button>
+    <button type="button" class="chip" data-filter="hard" aria-pressed="false">도전 코스 <b>${nHard}</b></button>
   </div>
   <p class="filter-status" id="filter-status" aria-live="polite">${q ? `‘${esc(q)}’ 검색 결과 ${list.length}개 코스` : `${list.length}개 코스`}</p>
-  ${list.length ? `<div class="grid" id="course-grid">\n${cards}\n</div>` : `<div class="empty-state"><h2>‘${esc(q)}’에 맞는 코스를 찾지 못했어요</h2><p>산 이름이나 지역으로 다시 검색하거나 <a href="/courses">전체 ${snapshot.courses.length}개 코스</a>를 둘러보세요.</p></div>`}
+  ${list.length ? `<div class="course-grid" id="course-grid">\n${cards}\n</div>` : `<div class="empty-state"><h2>‘${esc(q)}’에 맞는 코스를 찾지 못했어요</h2><p>산 이름이나 지역으로 다시 검색하거나 <a href="/courses">전체 ${snapshot.courses.length}개 코스</a>를 둘러보세요.</p></div>`}
 </section>`;
   return layout({ title, description, canonical, ogImage: absUrl(base, "/og/courses.png"), jsonLd, content, snapshot, fresh, navActive: "courses", base, page: "courses", scriptData: clientData(snapshot, base), noindex: !!q });
+}
+
+/* ------------------------------------------------------ experience widget */
+
+function experienceWidget(c, opts = {}) {
+  const down = Number(c.max_down_pct);
+  const start = Math.min(35, Math.round(down * 10) / 10);
+  const ratio = kneeRatio(start);
+  const deg = angleOf(start);
+  return `<div class="exp-grid" data-exp data-slug="${esc(c.slug)}" data-max-down="${down}">
+  <div class="exp-stage">
+    <div class="exp-stage-top"><span class="exp-k">경사 체험 시뮬레이터</span><span class="exp-live">LIVE</span></div>
+    <svg id="exp-svg" class="exp-svg" viewBox="0 0 640 380" role="img" aria-label="${esc(c.name)} 경사면 위 등산객의 각도와 무릎 하중 시뮬레이터">
+      <defs>
+        <linearGradient id="exp-sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F8FAFC"/><stop offset="1" stop-color="#FFFFFF"/></linearGradient>
+      </defs>
+      <rect x="0" y="0" width="640" height="380" fill="url(#exp-sky)"/>
+      <line x1="24" y1="330" x2="616" y2="330" stroke="#CBD5E1" stroke-width="2" stroke-linecap="round"/>
+      <polygon id="exp-front" points="104,330 476,330 476,330 104,330" fill="#E2E8F0" stroke="#CBD5E1" stroke-width="1.5"/>
+      <polygon id="exp-top" points="104,330 476,330 506,310 134,310" fill="#FFFFFF" stroke="#15803D" stroke-width="2.2"/>
+      <line id="exp-back" x1="476" y1="330" x2="506" y2="310" stroke="#CBD5E1" stroke-width="1.5"/>
+      <path id="exp-arc" d="" fill="none" stroke="#15803D" stroke-width="2.2" opacity="0"/>
+      <text id="exp-angle-text" x="0" y="0" class="exp-angle" opacity="0">θ</text>
+      <text id="exp-pct-big" x="612" y="56" text-anchor="end" class="exp-pct">${fmt(start)}%</text>
+      <text id="exp-deg-big" x="612" y="82" text-anchor="end" class="exp-deg">경사 ${fmt(deg)}° · 하중 ${fmt(ratio)}배</text>
+      <g id="exp-hiker"><rect x="-3" y="-40" width="14" height="30" rx="6" fill="#334155"/><path d="M-18,-10 H16 a7,7 0 0 1 7,7 V6 H-20 V-4 a6,6 0 0 1 2,-6 Z" fill="#0F172A"/><path d="M-20,6 H23" stroke="#94A3B8" stroke-width="2.2"/></g>
+    </svg>
+    <div class="exp-controls">
+      <div class="exp-presets" role="group" aria-label="경사 프리셋">
+        <button type="button" class="btn btn-chip" data-exp-preset="0">평지 0%</button>
+        <button type="button" class="btn btn-chip" data-exp-preset="10">10%</button>
+        <button type="button" class="btn btn-chip" data-exp-preset="20">20%</button>
+        <button type="button" class="btn btn-chip" data-exp-preset="35">35%</button>
+      </div>
+      <input type="range" id="exp-range" class="range" min="0" max="35" step="0.1" value="${start}" aria-label="경사도 조절">
+      <button type="button" id="exp-set-max" class="btn btn-outline btn-sm">이 코스 최대 <b>−${fmt(down)}%</b>로 맞추기</button>
+    </div>
+  </div>
+  <div class="exp-side">
+    <div class="calc-card">
+      <div class="calc-head"><span>내 몸무게 기준 무릎 하중</span><output id="weight-val">70kg</output></div>
+      <input type="range" id="weight-range" class="range" min="45" max="110" step="1" value="70" aria-label="몸무게 조절">
+      <div class="calc-rows">
+        <div class="calc-row"><span class="calc-k">평지 보행 (1.2배)</span><span class="calc-bar"><i id="bar-flat" style="width:16%"></i></span><strong id="flat-kgf">84kgf</strong></div>
+        <div class="calc-row is-hot"><span class="calc-k">이 경사 하산 (${fmt(ratio)}배)</span><span class="calc-bar"><i id="bar-down" style="width:100%"></i></span><strong id="down-kgf">${int(70 * ratio)}kgf</strong></div>
+      </div>
+      <p class="calc-tip" id="calc-tip">${esc(walkGuide(down))}</p>
+    </div>
+    <div class="exp-readout">
+      <div><span>경사도</span><strong id="exp-pct">${fmt(start)}%</strong></div>
+      <div><span>경사각</span><strong id="exp-deg">${fmt(deg)}°</strong></div>
+      <div><span>하중 배수</span><strong id="exp-load">${fmt(ratio)}배</strong></div>
+      <div><span>70kg 하중</span><strong id="exp-kgf">${int(70 * ratio)}kgf</strong></div>
+    </div>
+    <button type="button" id="sensor-btn" class="btn btn-outline btn-sm">${ICONS.sensor} 기울기 센서로 체험</button>
+    <p id="sensor-status" class="small muted">스마트폰을 손에 들고 기울이면 경사가 그대로 화면에 반영됩니다.</p>
+  </div>
+</div>`;
+}
+
+/** Standalone /experience page: pick any course and try its steepest downhill. */
+export function renderExperience(snapshot, fresh, base, slug = "") {
+  const c = snapshot.courses.find((x) => x.slug === slug) || snapshot.courses.find((x) => x.slug === "inwangsan") || snapshot.courses[0];
+  const meta = snapshot.meta;
+  const canonical = absUrl(base, "/experience" + (slug ? `?c=${encodeURIComponent(c.slug)}` : ""));
+  const title = `경사 체험관 — ${c.name} 최대 내리막 ${fmt(c.max_down_pct)}% 직접 느껴보기 | ${APP_NAME}`;
+  const description = `슬라이더나 스마트폰 기울기 센서로 ${c.name}의 최대 내리막 경사 ${fmt(c.max_down_pct)}%(${fmt(angleOf(c.max_down_pct))}°)를 직접 체험하고, 내 몸무게 기준 무릎 하중을 계산해 보세요.`;
+  const options = snapshot.courses.map((x) => `<option value="${esc(x.slug)}"${x.slug === c.slug ? " selected" : ""}>${esc(x.name)} — 최대 내리막 ${fmt(x.max_down_pct)}%</option>`).join("");
+  const jsonLd = [{ "@context": "https://schema.org", "@type": "WebPage", name: title, url: canonical, description, isPartOf: { "@type": "WebApplication", name: APP_NAME, url: absUrl(base, "/") } }];
+  const content = `
+<section class="wrap page-head">
+  <p class="eyebrow"><a href="/">홈</a> / 경사 체험관</p>
+  <h1>경사 체험관</h1>
+  <p class="lead">코스를 고르고, 최대 내리막 경사를 슬라이더·기울기 센서로 직접 맞춰 보세요. 같은 각도라도 무릎에 걸리는 하중은 몸무게에 따라 달라집니다.</p>
+  <form class="exp-picker" action="/experience" method="get">
+    <label for="exp-course">체험할 코스</label>
+    <select id="exp-course" name="c">${options}</select>
+    <button type="submit" class="btn btn-primary btn-sm">불러오기</button>
+  </form>
+</section>
+<section class="wrap section">
+  <div class="panel exp-panel">
+    <div class="panel-head">
+      <div><p class="eyebrow">${esc(c.region)} · GenRank ${c.rank}위</p><h2>${esc(c.name)}</h2></div>
+      ${liveBadge(snapshot, fresh)}
+    </div>
+    ${experienceWidget(c)}
+    <div class="exp-foot-links">
+      <a class="btn btn-outline btn-sm" href="${courseUrl(c.slug)}">${esc(c.name)} 상세 보기 ${ICONS.arrow}</a>
+      <span class="small muted">측정 주 ${esc(meta.week_label)} · 최대 내리막 ${fmt(c.max_down_pct)}% · 500m 지속 구간 평균</span>
+    </div>
+  </div>
+</section>`;
+  return layout({ title, description, canonical, ogImage: absUrl(base, "/og/methodology.png"), jsonLd, content, snapshot, fresh, navActive: "experience", base, page: "experience", scriptData: clientData(snapshot, base) });
 }
 
 /* ------------------------------------------------------------------ detail */
@@ -403,12 +570,13 @@ export function renderCourse(snapshot, course, fresh, base, allCourses) {
   const c = course;
   const down = c.max_down_pct;
   const deg = angleOf(down);
-  const hot = down >= 12;
+  const cls = classOf(down);
+  const hot = cls.key !== "safe";
   const canonical = absUrl(base, courseUrl(c.slug));
   const ogImage = absUrl(base, `/og/course-${c.slug}.png`);
   const title = `${c.name} — 최대 내리막 ${fmt(down)}% · 무릎 하중 ${fmt(c.knee_load_ratio)}배 | ${APP_NAME}`;
   const aiBest = (c.ease || []).find((e) => e.source !== "GenRank AI 설명" && e.text);
-  const desc = `AI가 추천한 ${c.name}(${c.region}). 실제 보행로 ${fmt(c.dist_km)}km·누적 상승 ${int(c.gain_m)}m, 최대 내리막 ${fmt(down)}%(경사각 ${fmt(deg)}°, ${c.window_m}m 지속 구간), 추정 무릎 하중 ${fmt(c.knee_load_ratio)}배. ${meta.week_label} GenRank AI 추천 근거·인용 출처와 경사 체험관을 확인하세요.`;
+  const desc = `AI가 추천한 ${c.name}(${c.region}). 실제 보행로 ${fmt(c.dist_km)}km·누적 상승 ${int(c.gain_m)}m, 최대 내리막 ${fmt(down)}%(경사각 ${fmt(deg)}°, ${c.window_m}m 지속 구간), 추정 무릎 하중 ${fmt(c.knee_load_ratio)}배. ${meta.week_label} GenRank AI 추천 근거와 경사 체험관을 확인하세요.`;
 
   const jsonLd = [
     {
@@ -432,6 +600,7 @@ export function renderCourse(snapshot, course, fresh, base, allCourses) {
   const entityUrl = `https://www.genrank.com/ko-kr/e/${encodeURIComponent(c.entity_slug || c.entity)}`;
   const catUrl = `https://www.genrank.com/ko-kr/c/${c.cat_key || "places-travel-mountains"}`;
   const qUrl = (slug) => `https://www.genrank.com/ko-kr/q/${encodeURIComponent(slug)}`;
+  const measuredDate = String(meta.measured_to || meta.generated_at || "").slice(0, 10);
 
   const quoteRows = (c.quotes || []).map((q) => `<li class="quote-row">
       <div class="quote-head"><span class="model-pill">${esc(q.model)}</span><span class="quote-q">“${esc(q.q_text || q.q)}”</span>${q.rank ? `<span class="quote-rank">답변 내 ${q.rank}순위</span>` : `<span class="quote-rank">답변 본문 언급</span>`}</div>
@@ -448,42 +617,35 @@ export function renderCourse(snapshot, course, fresh, base, allCourses) {
 
   const citRows = (c.citations || []).length
     ? `<ul class="cit-list">${c.citations.map((ci) => `<li><a href="${esc(ci.url)}" target="_blank" rel="noopener">${esc(ci.title || ci.domain || ci.url)}</a><span class="cit-domain">${esc(ci.domain || "")}</span></li>`).join("")}</ul>`
-    : `<div class="cit-fallback"><p>이 코스의 이름이 직접 언급된 AI 답변 문장이 없어 개별 인용 URL은 없습니다. 대신 GenRank가 집계한 인용 출처 도메인은 아래와 같습니다.</p>${(c.sources || []).length ? `<ul class="src-chips">${c.sources.map((s) => `<li>${esc(s.domain)} <small>${s.answers || 0}회</small></li>`).join("")}</ul>` : ""}</div>`;
+    : `<div class="cit-fallback"><p>이 코스 이름이 직접 언급된 AI 답변 문장이 없어 개별 인용 URL은 없습니다. GenRank가 집계한 인용 출처 도메인은 아래와 같습니다.</p>${(c.sources || []).length ? `<ul class="src-chips">${c.sources.map((s) => `<li>${esc(s.domain)} <small>${s.answers || 0}회</small></li>`).join("")}</ul>` : ""}</div>`;
 
   const alts = (c.alternatives || []).map((s) => allCourses.find((x) => x.slug === s)).filter(Boolean);
   const altCards = alts.map((a) => `<a class="alt-card" href="${courseUrl(a.slug)}">
       <span class="alt-region">${esc(a.region)}</span>
       <strong>${esc(a.name)}</strong>
-      <span class="alt-metrics"><span class="is-cool">최대 내리막 ${fmt(a.max_down_pct)}%</span><span>하중 ${fmt(a.knee_load_ratio)}배</span><span>${int(a.gain_m)}m↑</span></span>
+      <span class="alt-metrics"><span class="is-safe">최대 내리막 ${fmt(a.max_down_pct)}%</span><span>하중 ${fmt(a.knee_load_ratio)}배</span><span>${int(a.gain_m)}m↑</span></span>
       <span class="alt-go">${ICONS.arrow}</span>
     </a>`).join("\n");
+
+  const guideBullets = [];
+  if (aiBest && aiBest.text) guideBullets.push(`<li>${esc(shortQuote(prettyQuote(aiBest.text, c), 120))}</li>`);
+  if (c.entity_desc) guideBullets.push(`<li>${esc(shortQuote(c.entity_desc, 120))}</li>`);
+  guideBullets.push(`<li>하산 ${c.window_m}m 구간 최대 경사 ${fmt(down)}% — ${esc(walkGuide(down))}</li>`);
+  guideBullets.push(`<li>${c.start_name} → ${c.end_name} · ${gradeLabel(c)} ${fmt(c.oneway ? c.dist_km : c.dist_km * 2)}km · 누적 상승 ${int(c.gain_m)}m</li>`);
 
   const content = `
 <article class="course-detail" data-slug="${esc(c.slug)}">
 <section class="wrap detail-head">
-  <a class="back-link" href="/courses">${ICONS.back} 코스 목록</a>
-  <div class="detail-head-grid">
+  <div class="detail-crumb"><a href="/courses">코스 탐색</a><span>/</span><span>${esc(c.entity)} (${esc(c.region)})</span></div>
+  <div class="detail-head-row">
     <div class="detail-title">
-      <p class="eyebrow">${esc(c.region)} · GenRank ${esc(c.cat_name || "산 및 등산로")} ${c.rank}위 / ${c.total || "–"} · AI 추천 ${c.quotes.length}곳 응답</p>
       <h1>${esc(c.name)}</h1>
-      <p class="detail-meta"><span>${c.start_name} → ${c.end_name}</span><span>${fmt(c.dist_km)}km (${gradeLabel(c)} ${fmt(c.oneway ? c.dist_km : c.dist_km * 2)}km)</span><span>누적 상승 ${int(c.gain_m)}m</span><span>${gradeLabel(c)} 예상 ${etaText(c.rt_min)}</span></p>
-      <div class="verdict-grid">
-        <div class="verdict verdict-ai">
-          <span class="v-k">AI 추천 한 줄</span>
-          <p class="v-ai">“${esc(aiBest ? shortQuote(prettyQuote(aiBest.text, c), 110) : shortQuote(c.entity_desc, 110))}”</p>
-          <span class="v-src">${aiBest ? esc(aiBest.source) + " · " + esc(meta.week_label) : "GenRank AI 요약 · " + esc(meta.week_label)}</span>
-        </div>
-        <div class="verdict verdict-real ${hot ? "is-hot" : "is-cool"}">
-          <span class="v-k">실제 경로에서 잰 값</span>
-          <p class="v-real">최대 내리막 <strong>−${fmt(down)}%</strong> <small>(${fmt(deg)}°)</small></p>
-          <span class="v-src">${c.window_m}m 지속 구간 평균 · ${fmt(c.steep_from_km)}~${fmt(c.steep_to_km)}km · 추정 무릎 하중 ${fmt(c.knee_load_ratio)}배</span>
-        </div>
-      </div>
-      <div class="detail-actions">
-        <button type="button" class="btn btn-ghost btn-sm js-save" data-slug="${esc(c.slug)}" aria-pressed="false">${ICONS.bookmark}<span>내 코스에 저장</span></button>
-        <button type="button" class="btn btn-ghost btn-sm js-compare" data-slug="${esc(c.slug)}" aria-pressed="false">${ICONS.compare}<span>비교에 담기</span></button>
-        <a class="btn btn-primary btn-sm" href="#experience">경사 체험관으로 ${ICONS.arrow}</a>
-      </div>
+      <p class="detail-meta"><span>${esc(c.region)}</span><span>·</span><span>GenRank ${esc(c.cat_name || "산 및 등산로")} ${c.rank}위 / ${c.total || "–"}</span><span>·</span>${liveBadge(snapshot, fresh)}</p>
+    </div>
+    <div class="detail-actions">
+      <button type="button" class="btn btn-outline btn-sm js-save" data-slug="${esc(c.slug)}" aria-pressed="false">${ICONS.bookmark}<span>북마크</span></button>
+      <button type="button" class="btn btn-outline btn-sm js-share" data-slug="${esc(c.slug)}">${ICONS.share}<span>공유하기</span></button>
+      <button type="button" class="btn btn-outline btn-sm js-compare" data-slug="${esc(c.slug)}" aria-pressed="false">${ICONS.compare}<span>비교</span></button>
     </div>
   </div>
 </section>
@@ -491,163 +653,212 @@ export function renderCourse(snapshot, course, fresh, base, allCourses) {
 <section class="wrap detail-main">
   <div class="detail-col">
     <div class="panel profile-panel" id="profile">
-      <div class="panel-head"><div><p class="eyebrow">고도·경사 단면도</p><h2>어디서 가장 가파른가</h2></div><span class="legend"><i class="lg lg-hot"></i>최대 내리막 구간 <i class="lg lg-line"></i>고도</span></div>
+      <div class="panel-head panel-head-plain"><h2>고도 및 경사도 프로필 <small>Elevation &amp; Slope Profile</small></h2></div>
       <div class="profile-wrap">
         ${profileSvg(c, { width: 760, height: 300 })}
-        <input type="range" id="pf-range" class="pf-range" min="0" max="${(c.profile || []).length - 1}" value="0" step="1" aria-label="거리별 고도·경사 탐색">
+        <input type="range" id="pf-range" class="range pf-range" min="0" max="${(c.profile || []).length - 1}" value="0" step="1" aria-label="거리별 고도·경사 탐색">
         <div class="pf-readout" id="pf-readout" aria-live="polite">
           <div><span>거리</span><strong id="pf-km">0.00km</strong></div>
           <div><span>고도</span><strong id="pf-ele">${Math.round(c.min_ele_m)}m</strong></div>
           <div><span>구간 경사</span><strong id="pf-slope">–</strong></div>
           <div><span>하중 배수</span><strong id="pf-ratio">1.2배</strong></div>
         </div>
-        <p class="pf-tip">그래프를 문지르거나 아래 슬라이더를 움직이면 거리별 고도·경사·하중 배수가 바뀝니다. 빗금 친 구간이 정상으로 가는 길을 되돌아 내려올 때 가장 가파른 곳입니다.</p>
+        <div class="profile-legend">
+          <span><i class="lg lg-start"></i>출발점</span>
+          <span><i class="lg lg-summit"></i>정상 (${Math.round(c.max_ele_m)}m)</span>
+          <span><i class="lg lg-steep"></i>급경사 구간</span>
+          <span><i class="lg lg-end"></i>하산 완료</span>
+        </div>
+        <p class="pf-tip">그래프를 문지르거나 슬라이더를 움직이면 거리별 고도·경사·하중 배수가 바뀝니다. 강조된 구간이 정상에서 되돌아 내려올 때 가장 가파른 곳입니다.</p>
       </div>
-      <dl class="stat-table">
-        <div><dt>최대 내리막 경사</dt><dd class="is-hot">−${fmt(down)}% <span class="risk-chip risk-${riskClass(c.risk.key)}">${esc(c.risk.label)}</span></dd><small>${fmt(c.steep_from_km)}~${fmt(c.steep_to_km)}km · ${c.window_m}m 평균</small></div>
-        <div><dt>누적 상승 고도</dt><dd>+${int(c.gain_m)}m</dd><small>하산 시 누적 하강 ${int(c.loss_m + c.gain_m)}m</small></div>
-        <div><dt>평균 오르막 경사</dt><dd>${fmt(c.avg_grade_pct)}%</dd><small>누적 상승 ÷ 거리</small></div>
-        <div><dt>추정 무릎 하중</dt><dd>${fmt(c.knee_load_ratio)}배</dd><small>평지 보행 1.2배 대비 충격 계수</small></div>
-        <div><dt>권장 보행 가이드</dt><dd class="guide">${esc(walkGuide(down))}</dd><small>보폭을 줄이면 무릎 충격이 줄어듭니다</small></div>
+      <dl class="stat-tiles">
+        <div><dt>최대 내리막</dt><dd class="${hot ? "is-hot" : "is-safe"}">${downStr(down)}</dd><small>급경사 구간 ${c.window_m}m</small></div>
+        <div><dt>하산 무릎 충격</dt><dd class="${hot ? "is-hot" : "is-safe"}">${fmt(c.knee_load_ratio)}배</dd><small>평지 대비 하중 배율</small></div>
+        <div><dt>누적 상승</dt><dd>+${int(c.gain_m)}m</dd><small>총 획득 고도</small></div>
+        <div><dt>${gradeLabel(c)} 예상</dt><dd>${etaText(c.rt_min)}</dd><small>휴식 시간 포함 ${fmt(c.oneway ? c.dist_km : c.dist_km * 2)}km</small></div>
       </dl>
     </div>
 
     <div class="panel exp-panel" id="experience">
-      <div class="panel-head"><div><p class="eyebrow">경사 체험관</p><h2>이 경사를 직접 걸어 본다면</h2></div><span class="exp-badge">체감 시뮬레이터</span></div>
-      <div class="exp-grid">
-        <div class="exp-stage">
-          <svg id="exp-svg" class="exp-svg" viewBox="0 0 640 380" role="img" aria-label="경사면 위 등산객의 각도와 무릎 하중을 보여 주는 시뮬레이터" data-max-down="${down}" data-slug="${esc(c.slug)}">
-            <defs>
-              <linearGradient id="exp-slab" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#EFE6D5"/><stop offset="1" stop-color="#D9CDB8"/></linearGradient>
-              <linearGradient id="exp-face" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#CFC1A9"/><stop offset="1" stop-color="#B9AA8E"/></linearGradient>
-            </defs>
-            <line x1="28" y1="332" x2="612" y2="332" stroke="#D8CEBE" stroke-width="2"/>
-            <g id="exp-ramp">
-              <polygon id="exp-top" points="" fill="url(#exp-slab)" stroke="#1E3A2F" stroke-width="2" stroke-linejoin="round"/>
-              <polygon id="exp-front" points="" fill="url(#exp-face)" stroke="#1E3A2F" stroke-width="2" stroke-linejoin="round"/>
-              <line id="exp-back" x1="0" y1="0" x2="0" y2="0" stroke="#1E3A2F" stroke-width="1.4" opacity=".55"/>
-            </g>
-            <g id="exp-angle">
-              <path id="exp-arc" d="" fill="none" stroke="#C85A32" stroke-width="2"/>
-              <text id="exp-angle-text" x="0" y="0" class="exp-tag" fill="#C85A32">0.0°</text>
-            </g>
-            <g id="exp-hiker">
-              <line id="exp-normal" x1="0" y1="0" x2="0" y2="0" stroke="#C85A32" stroke-width="1.4" stroke-dasharray="3 3"/>
-              <rect x="-10" y="-78" width="16" height="34" rx="6" fill="#4D7C5F"/>
-              <circle cx="0" cy="-92" r="10.5" fill="#1E3A2F"/>
-              <line x1="0" y1="-82" x2="-2" y2="-44" stroke="#1E3A2F" stroke-width="9" stroke-linecap="round"/>
-              <line x1="-1" y1="-74" x2="16" y2="-52" stroke="#1E3A2F" stroke-width="5.5" stroke-linecap="round"/>
-              <line x1="16" y1="-52" x2="-16" y2="-24" stroke="#7A6A50" stroke-width="2.6" stroke-linecap="round"/>
-              <line x1="-2" y1="-44" x2="12" y2="-24" stroke="#1E3A2F" stroke-width="6.5" stroke-linecap="round"/>
-              <line x1="12" y1="-24" x2="4" y2="0" stroke="#1E3A2F" stroke-width="6" stroke-linecap="round"/>
-              <line x1="-2" y1="-44" x2="-12" y2="-24" stroke="#1E3A2F" stroke-width="6.5" stroke-linecap="round"/>
-              <line x1="-12" y1="-24" x2="-20" y2="0" stroke="#1E3A2F" stroke-width="6" stroke-linecap="round"/>
-              <circle id="exp-knee" cx="12" cy="-24" r="6.5" fill="#C85A32" opacity=".9"/>
-              <text x="22" y="-19" class="exp-tag" fill="#C85A32">무릎</text>
-              <line id="exp-force" x1="0" y1="0" x2="0" y2="0" stroke="#C85A32" stroke-width="3" stroke-linecap="round"/>
-            </g>
-            <text id="exp-pct-big" x="318" y="64" text-anchor="middle" class="exp-big">0%</text>
-            <text id="exp-deg-big" x="318" y="92" text-anchor="middle" class="exp-sub">평지 · 0.0° · 하중 1.2배</text>
-          </svg>
+      <div class="panel-head panel-head-plain"><h2>3D 경사 체험관 <small>이 경사를 직접 걸어 본다면</small></h2>${liveBadge(snapshot, fresh)}</div>
+      ${experienceWidget(c)}
+    </div>
+
+    <div class="detail-two">
+      <div class="panel">
+        <div class="panel-head panel-head-plain"><h2>AI 추천 문구 · 코스 가이드</h2></div>
+        <ul class="guide-list">${guideBullets.join("")}</ul>
+        <div class="guide-quote">
+          <span class="q-tag">AI의 말</span>
+          <p>“${esc(aiBest ? shortQuote(prettyQuote(aiBest.text, c), 110) : shortQuote(c.entity_desc, 110))}”</p>
+          <span class="v-src">${aiBest ? esc(aiBest.source) + " · " + esc(meta.week_label) : "GenRank AI 요약 · " + esc(meta.week_label)}</span>
         </div>
-        <div class="exp-controls">
-          <div class="exp-readouts">
-            <div><span>경사도</span><strong id="exp-pct">0%</strong></div>
-            <div><span>경사각</span><strong id="exp-deg">0.0°</strong></div>
-            <div><span>추정 하중</span><strong id="exp-load">1.2배</strong></div>
-            <div><span>70kg 기준</span><strong id="exp-kgf">84kgf</strong></div>
-          </div>
-          <label class="slider-label" for="exp-range"><span>경사 슬라이더</span><span>0% ~ 35%</span></label>
-          <input type="range" id="exp-range" class="exp-range" min="0" max="35" step="0.5" value="${Math.min(35, Math.round(down * 10) / 10)}" aria-label="경사도 0에서 35퍼센트">
-          <div class="exp-scale"><span>0% 평지</span><span>10%</span><span>20%</span><span>35% 급경사</span></div>
-          <div class="exp-btns">
-            <button type="button" class="btn btn-primary btn-sm" id="exp-set-max">이 코스 최대 내리막 −${fmt(down)}%로 맞추기</button>
-            <button type="button" class="btn btn-ghost btn-sm" data-exp-preset="0">평지</button>
-            <button type="button" class="btn btn-ghost btn-sm" data-exp-preset="10">10%</button>
-            <button type="button" class="btn btn-ghost btn-sm" data-exp-preset="20">20%</button>
-            <button type="button" class="btn btn-ghost btn-sm" id="sensor-btn">${ICONS.sensor}<span>스마트폰 기울기로 체험</span></button>
-          </div>
-          <p class="sensor-status" id="sensor-status" role="status">스마트폰을 손에 들고 이 버튼을 누르면 기기를 기울여 경사면을 직접 체험할 수 있어요. 센서가 없는 기기에서는 슬라이더로 이어서 체험합니다.</p>
-          <p class="exp-note">경사도(%)는 수평 거리 100m당 높이 차이이고, 경사각은 tan⁻¹(경사도/100)입니다. <strong>${fmt(down)}%</strong>는 약 <strong>${fmt(deg)}°</strong>의 오르막·내리막입니다.</p>
+        <div class="verdict-grid">
+          <div class="verdict verdict-ai"><span class="v-k">AI 추천 한 줄</span><p class="v-ai">“${esc(aiBest ? shortQuote(prettyQuote(aiBest.text, c), 90) : shortQuote(c.entity_desc, 90))}”</p></div>
+          <div class="verdict verdict-real ${hot ? "is-hot" : "is-cool"}"><span class="v-k">실제 경로에서 잰 값</span><p class="v-real">최대 내리막 <strong>−${fmt(down)}%</strong> <small>(${fmt(deg)}°)</small></p></div>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head panel-head-plain"><h2>실측 지형 데이터 <span class="verified-tag">${ICONS.verified} verified</span></h2></div>
+        <dl class="data-grid">
+          <div><dt>평균 경사도</dt><dd>${fmt(c.avg_grade_pct)}%</dd></div>
+          <div><dt>최고 고도</dt><dd>${int(c.max_ele_m)}m</dd></div>
+          <div><dt>최저 고도</dt><dd>${int(c.min_ele_m)}m</dd></div>
+          <div><dt>총 연장 거리</dt><dd>${fmt(c.dist_km)}km (${gradeLabel(c)})</dd></div>
+          <div><dt>급경사 구간</dt><dd>${fmt(c.steep_from_km)}~${fmt(c.steep_to_km)}km</dd></div>
+          <div><dt>노선</dt><dd>${esc(c.start_name)} → ${esc(c.end_name)}</dd></div>
+          <div><dt>고도 출처</dt><dd>${esc(c.elev_source)}</dd></div>
+          <div><dt>측정 주</dt><dd>${esc(meta.week_label)} (${esc(meta.week_start)})</dd></div>
+          <div><dt>실측 일자</dt><dd>${esc(measuredDate)} · 샘플 ${c.n_pts}점</dd></div>
+          <div><dt>좌표</dt><dd>${fmt(c.route_start[0], 4)}, ${fmt(c.route_start[1], 4)}</dd></div>
+        </dl>
+        <p class="data-note">출처: <a href="${esc(entityUrl)}" target="_blank" rel="noopener">GenRank.com ${esc(c.entity)} 원문 ${ICONS.link}</a> · <a href="${esc(catUrl)}" target="_blank" rel="noopener">${esc(meta.week_label)} 순위</a> · 지도 © OpenStreetMap contributors (ODbL) · 고도 SRTM 30m</p>
+      </div>
+    </div>
+
+    <div class="panel" id="genrank">
+      <div class="panel-head panel-head-plain"><h2>AI 추천 원문과 인용 출처 <small>GenRank API v2 · ${esc(meta.week_label)}</small></h2><a class="mini-btn" href="${esc(entityUrl)}" target="_blank" rel="noopener">GenRank 원문 ${ICONS.link}</a></div>
+      <div class="gr-grid">
+        <div>
+          <h3 class="sub-h">질문별 AI 추천 통계</h3>
+          <table class="qstat-table"><thead><tr><th>GenRank 질문</th><th>포함률</th><th>평균 순위</th><th>언급 AI</th></tr></thead><tbody>
+${qstatRows || '<tr><td colspan="4" class="muted">집계된 질문 통계가 없습니다.</td></tr>'}
+          </tbody></table>
+          <h3 class="sub-h">AI 6곳 응답 문장</h3>
+          <ul class="quote-list">${quoteRows || '<li class="muted small">이 질문 세트에서 직접 언급된 응답 문장이 없습니다.</li>'}</ul>
+        </div>
+        <div>
+          <h3 class="sub-h">인용 출처</h3>
+          ${citRows}
         </div>
       </div>
     </div>
 
-    <div class="panel calc-panel" id="knee-calc">
-      <div class="panel-head"><div><p class="eyebrow">무릎 하중 계산기</p><h2>내 체중으로 보면 몇 배일까</h2></div><span class="exp-badge">참고 추정치</span></div>
-      <div class="calc-grid">
-        <div class="calc-controls">
-          <label class="slider-label" for="weight-range"><span>체중</span><strong id="weight-val">70kg</strong></label>
-          <input type="range" id="weight-range" class="exp-range" min="45" max="100" step="1" value="70" aria-label="체중 45에서 100킬로그램">
-          <div class="exp-scale"><span>45kg</span><span>70kg</span><span>100kg</span></div>
-          <p class="exp-note">평지 보행을 체중의 <strong>1.2배</strong>로 두고, 최대 내리막 <strong>−${fmt(down)}%</strong>(${fmt(deg)}°)에서의 무릎 하중 배수를 같은 공식으로 계산합니다. <em>생체역학 참고 추정치이며 의학적 진단이 아닙니다.</em></p>
-        </div>
-        <div class="calc-bars" aria-live="polite">
-          <div class="bar-row">
-            <div class="bar-head"><span>평지 보행</span><strong id="flat-kgf">84kgf</strong></div>
-            <div class="bar-track"><div class="bar-fill bar-flat" id="bar-flat" style="width:16%"></div></div>
-            <span class="bar-sub">체중의 1.2배</span>
-          </div>
-          <div class="bar-row">
-            <div class="bar-head"><span>급경사 내리막 −${fmt(down)}%</span><strong class="is-hot" id="down-kgf">${Math.round(70 * c.knee_load_ratio)}kgf</strong></div>
-            <div class="bar-track"><div class="bar-fill bar-down" id="bar-down" style="width:96%"></div></div>
-            <span class="bar-sub">체중의 ${fmt(c.knee_load_ratio)}배 (35% 상한 기준)</span>
-          </div>
-          <p class="calc-tip" id="calc-tip">${esc(walkGuide(down))}</p>
-        </div>
-      </div>
+    <div class="panel">
+      <div class="panel-head panel-head-plain"><h2>더 완만한 대안 코스</h2></div>
+      <div class="alt-list">${altCards || '<p class="muted">대안 코스가 없습니다.</p>'}</div>
     </div>
   </div>
 
   <aside class="detail-side">
-    <div class="panel ai-panel" id="ai-evidence">
-      <div class="panel-head"><div><p class="eyebrow">AI 6곳 추천 근거</p><h2>AI는 이 산을 어떻게 추천했나</h2></div></div>
-      <div class="genrank-summary">
-        <p class="gr-desc"><span class="q-tag">GenRank AI 요약</span>${esc(c.entity_desc || "설명 없음")}</p>
-        <dl class="gr-facts">
-          <div><dt>산 및 등산로 순위</dt><dd>${c.rank}위 <small>/ ${c.total || "–"}곳</small></dd></div>
-          <div><dt>GenRank 점수</dt><dd>${fmt(c.score || 0)}</dd></div>
-          <div><dt>4주 언급</dt><dd>${c.mentions_4w != null ? c.mentions_4w + "회" : "–"}</dd></div>
-          <div><dt>측정 주</dt><dd>${esc(meta.week_label)}</dd></div>
-        </dl>
-        <p class="gr-links"><a href="${entityUrl}" target="_blank" rel="noopener">GenRank ‘${esc(c.entity)}’ 원문 ${ICONS.link}</a><a href="${catUrl}" target="_blank" rel="noopener">산 및 등산로 순위 ${ICONS.link}</a></p>
+    <div class="panel sim-panel">
+      <div class="sim-head"><h2>3D 경사도 시뮬레이션</h2><span class="sim-live">LIVE</span></div>
+      <div class="sim-art">
+        <img src="/assets/detail.webp" width="1000" height="908" alt="경사면을 내려가는 등산화 클레이 일러스트" loading="lazy">
+        <span class="sim-angle">${fmt(down)}% (${fmt(deg)}°)</span>
       </div>
-      ${(c.qstats || []).length ? `<div class="qstat-wrap"><h3 class="sub-h">질문별 AI 합의 지표</h3><table class="qstats"><thead><tr><th>GenRank 질문</th><th>4주 언급률</th><th>평균 순위</th><th>언급 AI</th></tr></thead><tbody>${qstatRows}</tbody></table></div>` : ""}
-      <h3 class="sub-h">AI 6곳이 남긴 실제 문장</h3>
-      ${(c.quotes || []).length ? `<ul class="quote-list">${quoteRows}</ul>` : `<p class="muted small">GenRank의 이번 주 질문 응답 원문에서 ‘${esc(c.entity)}’이 직접 언급된 문장은 아직 확인되지 않았습니다. 위 질문별 합의 지표와 GenRank 원문을 참고하세요.</p>`}
-      <h3 class="sub-h">인용 출처</h3>
-      ${citRows}
-      <p class="ai-foot">출처: <a href="${catUrl}" target="_blank" rel="noopener">GenRank.com</a> API v2 · ${esc(meta.week_label)} (${esc(meta.week_start)} 에디션) · 방법론 v${esc(meta.methodology_version)} · AI ${meta.model_names.length}곳(Claude Haiku 5.5 · Gemini 3.5 Flash-Lite · GPT-6 Luna · Google AI Overviews · Naver AI Tab · Naver AI Briefing) 응답을 GenRank가 집계한 값입니다.</p>
+      <p class="sim-warn">${ICONS.alert}<span>오르막은 쉬워도 <strong>하산 ${c.window_m}m</strong>는 무릎 하중이 <strong>${fmt(c.knee_load_ratio)}배</strong>까지 커요.</span></p>
+      <a class="btn btn-primary btn-block" href="#experience">${ICONS.check} 3D 경사 체험관 열기</a>
     </div>
-
-    <div class="panel source-panel">
-      <h2>이 코스의 경사는 어떻게 쟀나</h2>
-      <ul class="source-list">
-        <li><span>경로</span><strong>${esc(c.start_name)} → ${esc(c.end_name)}</strong><small>OpenStreetMap 보행로 최단 경로 ${fmt(c.dist_km)}km · ${c.n_pts}개 지점</small></li>
-        <li><span>고도</span><strong>${esc(c.elev_source || "SRTM 30m")}</strong><small>${int(c.min_ele_m)}m ~ ${int(c.max_ele_m)}m · ${fmt(c.raw_max_up_pct || c.max_up_pct)}% 단일 구간 최대(비표시 참고)</small></li>
-        <li><span>경사 정의</span><strong>${c.window_m}m 지속 구간 평균</strong><small>지도 데이터·DEM 해상도 때문에 실제 계단 한 칸의 경사와 다를 수 있어요</small></li>
-      </ul>
-      <p class="source-note">※ 이 단면은 추정치입니다. 실제 계단 수·지자체 실측 표고와 다를 수 있으며, SRTM 30m 고도는 뾰족한 암봉 정상부를 실제보다 낮게 볼 수 있습니다. <a href="/methodology">계산 방법과 한계 ${ICONS.arrow}</a></p>
-    </div>
-
-    <div class="panel alt-panel">
-      <div class="panel-head"><div><p class="eyebrow">대체 코스</p><h2>비슷한데 무릎은 더 편한 곳</h2></div></div>
-      ${altCards || "<p class='muted'>대체 코스를 찾지 못했습니다.</p>"}
+    <div class="panel side-facts">
+      <h2>한눈에 보기</h2>
+      <dl class="side-facts-list">
+        <div><dt>최대 내리막</dt><dd class="${hot ? "is-hot" : "is-safe"}">${downStr(down)} · ${fmt(deg)}°</dd></div>
+        <div><dt>무릎 하중 배율</dt><dd>${fmt(c.knee_load_ratio)}배</dd></div>
+        <div><dt>위험 등급</dt><dd><span class="risk-chip risk-${riskClass(c.risk.key)}">${esc(c.risk.label)}</span></dd></div>
+        <div><dt>AI 완만 신호</dt><dd>${c.ease_level}단계</dd></div>
+        <div><dt>GenRank 순위</dt><dd>${c.rank}위 / ${c.total || "–"}</dd></div>
+      </dl>
+      <p class="side-note">${esc(walkGuide(down))}</p>
     </div>
   </aside>
 </section>
 </article>`;
 
-  return layout({
-    title, description: desc, canonical, ogImage, jsonLd, content, snapshot, fresh, navActive: "courses", base, page: "detail",
-    scriptData: clientData(snapshot, base),
-  });
+  return layout({ title, description: desc, canonical, ogImage, jsonLd, content, snapshot, fresh, navActive: "courses", base, page: "course", scriptData: clientData(snapshot, base) });
+}
+
+/* ------------------------------------------------------------------- match */
+
+export function renderMatch(snapshot, fresh, base, query = {}) {
+  const p = normalizeMatch(query);
+  const res = matchCourses(snapshot.courses, p);
+  const meta = snapshot.meta;
+  const canonical = absUrl(base, "/match");
+  const title = `내 무릎 맞춤 필터 — 무릎 상태·시간·동행으로 고르는 하산 코스 | ${APP_NAME}`;
+  const description = `무릎 상태(괜찮음·살짝 시큰·보호 필요), 원하는 시간, 동행에 따라 ${snapshot.courses.length}개 산행 코스를 ‘갈 만한 코스’와 ‘피하는 게 좋아요’로 나눠 보여 드립니다.`;
+  const jsonLd = [{ "@context": "https://schema.org", "@type": "WebPage", name: title, url: canonical, description, isPartOf: { "@type": "WebApplication", name: APP_NAME, url: absUrl(base, "/") } }];
+  const seg = (name, opts, cur) => `<div class="seg" role="group" aria-label="${name === "knee" ? "무릎 상태" : name === "time" ? "원하는 시간" : "동행"}">${opts.map(([k, label]) => `<button type="button" class="seg-btn${k === cur ? " is-active" : ""}" data-match-${name}="${k}" aria-pressed="${k === cur ? "true" : "false"}">${label}</button>`).join("")}</div>`;
+  const content = `
+<section class="wrap match-head">
+  <p class="eyebrow"><a href="/">홈</a> / 내 무릎 맞춤</p>
+  <h1>내 무릎 맞춤 필터</h1>
+  <p class="lead">내 무릎에 무리 없는 코스를 찾아드려요.</p>
+</section>
+<section class="wrap match-layout">
+  <div class="panel match-form">
+    <div class="match-row"><label>무릎 상태</label>${seg("knee", KNEE_OPTS, p.knee)}</div>
+    <div class="match-row"><label>원하는 시간</label>${seg("time", TIME_OPTS, p.time)}</div>
+    <div class="match-row"><label>동행</label>${seg("who", WHO_OPTS, p.who)}</div>
+    <div class="match-art"><img src="/assets/match.webp" width="1000" height="562" alt="초록 산과 운동화 클레이 일러스트"></div>
+    <button type="button" class="btn btn-primary btn-block btn-lg" id="match-go">코스 추천 보기</button>
+  </div>
+  <div class="match-results" id="match-results" aria-live="polite">
+    <div class="match-res-head"><h2>맞춤 코스 분석 결과</h2><p class="small muted" id="match-summary">${esc(matchSummaryText(res))}</p></div>
+    <div class="match-good">
+      <h3 class="match-cat is-good">${ICONS.checkCircle} 갈 만한 코스 <b>${res.good.length}</b></h3>
+      <div class="match-list" id="match-good-list">
+${res.good.slice(0, 12).map((c) => matchCard(c, true)).join("\n") || '<p class="muted small">조건을 조금 넓혀 보세요.</p>'}
+      </div>
+      ${res.good.length > 12 ? `<p class="small muted">외 ${res.good.length - 12}곳은 <a href="/courses">코스 탐색</a>에서 볼 수 있어요.</p>` : ""}
+    </div>
+    <div class="match-bad">
+      <h3 class="match-cat is-bad">${ICONS.alertCircle} 피하는 게 좋아요 <b>${res.avoid.length}</b></h3>
+      <div class="match-list" id="match-bad-list">
+${res.avoid.slice(0, 6).map((x) => matchCard(x.c, false, x.reason)).join("\n")}
+      </div>
+      ${res.avoid.length > 6 ? `<p class="small muted">외 ${res.avoid.length - 6}곳은 <a href="/courses">코스 탐색</a>에서 볼 수 있어요.</p>` : ""}
+    </div>
+  </div>
+</section>
+<p class="wrap small muted match-basis">분류 기준: 무릎 상태별 최대 내리막 한도(괜찮음 25% · 살짝 시큰 15% · 보호 필요 8%) · 원하는 시간(2시간·3시간 이내) · 부모님·초보 동행은 내리막 15% 이하·3시간 이내·누적 상승 800m 이하. ${esc(meta.week_label)} 실측 기준입니다.</p>`;
+
+  return layout({ title, description, canonical, ogImage: absUrl(base, "/og/home.png"), jsonLd, content, snapshot, fresh, navActive: "match", base, page: "match", scriptData: clientData(snapshot, base) });
+}
+
+function matchSummaryText(res) {
+  return `조건에 맞는 코스 ${res.good.length}곳 · 피하는 게 좋아요 ${res.avoid.length}곳`;
+}
+
+export function matchCard(c, good, reason = "") {
+  const down = Number(c.max_down_pct);
+  const bar = good ? Math.max(18, Math.min(100, 100 - down * 2.4)) : Math.max(30, Math.min(100, down * 2.2));
+  return `<article class="mcard${good ? " is-good" : " is-bad"}" data-slug="${esc(c.slug)}">
+    <div class="mcard-top">
+      <h4><a href="${courseUrl(c.slug)}">${esc(c.short)}</a></h4>
+      <span class="mcard-spark">${sparklineSvg(c)}</span>
+    </div>
+    <p class="mcard-line"><span class="${good ? "is-safe" : "is-hot"}">${downStr(down)}</span><span class="mcard-dot">·</span><span>무릎 하중</span><span class="ratio-badge ${good ? "" : "is-bad"}">${fmt(c.knee_load_ratio)}배</span></p>
+    <p class="mcard-note">${good ? ICONS.check + " 안전한 경사도" : ICONS.alert + " 가파른 내리막 주의"}<span class="mcard-eta">${etaText(c.rt_min)} · ${fmt(c.dist_km)}km</span></p>
+    <span class="mcard-bar ${good ? "" : "is-bad"}"><i style="width:${bar.toFixed(0)}%"></i></span>
+    <p class="mcard-foot">${good ? "무릎 무리 없음" : esc(reason || "무릎 하중 높음")} · <a href="${courseUrl(c.slug)}">자세히</a></p>
+  </article>`;
 }
 
 /* ----------------------------------------------------------------- compare */
 
-export function compareTableHtml(snapshot, courses) {
-  if (!courses.length) return "";
+function compareOverlaySvg(courses) {
+  const W = 760, H = 300, pad = { l: 50, r: 18, t: 22, b: 34 };
+  const colors = [COLORS.green, COLORS.ink, COLORS.coral];
+  const maxGain = Math.max(...courses.map((c) => c.max_ele_m - c.min_ele_m), 20);
+  const paths = courses.map((c, idx) => {
+    const startEle = c.profile[0].ele;
+    const d = c.profile.map((p, i) => {
+      const x = pad.l + (p.km / Math.max(c.dist_km, 0.01)) * (W - pad.l - pad.r);
+      const y = pad.t + ((maxGain - (p.ele - startEle)) / maxGain) * (H - pad.t - pad.b);
+      return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
+    }).join(" ");
+    return `<path d="${d}" fill="none" stroke="${colors[idx % 3]}" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>`;
+  }).join("");
+  const grid = [0, 0.25, 0.5, 0.75, 1].map((f) => {
+    const gx = pad.l + f * (W - pad.l - pad.r);
+    return `<line x1="${gx}" x2="${gx}" y1="${pad.t}" y2="${H - pad.b}" stroke="#F1F5F9"/><text x="${gx}" y="${H - 9}" text-anchor="${f === 0 ? "start" : f === 1 ? "end" : "middle"}" class="ax">${Math.round(f * 100)}%</text>`;
+  }).join("");
+  const legend = courses.map((c, idx) => `<span class="ov-lg"><i style="background:${colors[idx % 3]}"></i>${esc(c.short)}</span>`).join("");
+  return `<div class="overlay-chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="선택한 코스들의 상대 고도 단면 겹쳐 보기">${grid}${paths}</svg><div class="ov-legend">${legend}<span class="ov-note">가로축 = 코스 거리 비율(0~100%), 세로축 = 출발점 기준 상승 고도(최대 ${Math.round(maxGain)}m)</span></div></div>`;
+}
+
+function compareTableHtml(courses) {
   const bestDown = Math.min(...courses.map((c) => c.max_down_pct));
   const rows = [
     ["최대 내리막 경사", (c) => `−${fmt(c.max_down_pct)}%`, (c) => c.max_down_pct === bestDown],
@@ -660,76 +871,41 @@ export function compareTableHtml(snapshot, courses) {
     ["70kg 기준 충격", (c) => `${int(70 * c.knee_load_ratio)}kgf`],
     ["예상 소요", (c) => etaText(c.rt_min)],
     ["무릎 위험 등급", (c) => c.risk.label],
-    ["AI 완만 신호", (c) => (c.ease_level ? `${c.ease_level}개` : "없음")],
+    ["AI 완만 신호", (c) => (c.ease_level ? `${c.ease_level}단계` : "없음")],
     ["GenRank 순위", (c) => `${c.rank}위`],
     ["권장 보행", (c) => walkGuide(c.max_down_pct)],
   ];
-  return `<div class="cmp-table-wrap"><table class="cmp-table">
-    <thead><tr><th scope="col">항목</th>${courses.map((c) => `<th scope="col"><a href="${courseUrl(c.slug)}">${esc(c.name)}</a><small>${esc(c.region)}</small></th>`).join("")}</tr></thead>
-    <tbody>${rows.map(([label, fn, best]) => `<tr><th scope="row">${label}</th>${courses.map((c) => `<td class="${best && best(c) ? "is-best" : ""}">${esc(fn(c))}</td>`).join("")}</tr>`).join("")}</tbody>
-  </table></div>`;
+  return `<div class="cmp-table-wrap"><table class="cmp-table"><thead><tr><th scope="col">항목</th>${courses.map((c) => `<th scope="col"><a href="${courseUrl(c.slug)}">${esc(c.name)}</a><small>${esc(c.region)}</small></th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr><th scope="row">${r[0]}</th>${courses.map((c) => `<td class="${r[2] && r[2](c) ? "is-best" : ""}">${esc(r[1](c))}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 }
 
-export function compareOverlaySvg(courses) {
-  const W = 760, H = 300, pad = { l: 46, r: 18, t: 22, b: 32 };
-  const colors = ["#1E3A2F", "#C85A32", "#4D7C5F"];
-  const maxGain = Math.max(...courses.map((c) => c.max_ele_m - c.min_ele_m), 20);
-  const paths = courses.map((c, idx) => {
-    const pts = c.profile;
-    const x = (km) => pad.l + (km / c.dist_km) * (W - pad.l - pad.r);
-    const y = (ele) => pad.t + ((maxGain - (ele - pts[0].ele)) / maxGain) * (H - pad.t - pad.b);
-    const d = pts.map((p, i) => `${i === 0 ? "M" : "L"}${x(p.km).toFixed(1)},${y(p.ele).toFixed(1)}`).join(" ");
-    return `<path d="${d}" fill="none" stroke="${colors[idx % colors.length]}" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>`;
-  }).join("");
-  const grid = [0, 0.25, 0.5, 0.75, 1].map((f) => `<line x1="${pad.l + f * (W - pad.l - pad.r)}" x2="${pad.l + f * (W - pad.l - pad.r)}" y1="${pad.t}" y2="${H - pad.b}" stroke="#E3D9C8" stroke-dasharray="2 4"/><text x="${pad.l + f * (W - pad.l - pad.r)}" y="${H - 9}" text-anchor="${f === 0 ? "start" : f === 1 ? "end" : "middle"}" class="ax">${Math.round(f * 100)}%</text>`).join("");
-  const legend = courses.map((c, idx) => `<span class="ov-lg"><i style="background:${colors[idx % colors.length]}"></i>${esc(c.short)}</span>`).join("");
-  return `<div class="overlay-chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="선택한 코스들의 상대 고도 단면 겹쳐 보기">
-    ${grid}
-    <text x="${pad.l - 8}" y="${pad.t + 8}" text-anchor="end" class="ax">고도</text>
-    <text x="${pad.l - 8}" y="${H - pad.b}" text-anchor="end" class="ax">출발</text>
-    ${paths}
-  </svg><div class="ov-legend">${legend}<span class="ov-note">가로축 = 코스 거리 비율(0~100%), 세로축 = 출발점 기준 상승 고도(최대 ${Math.round(maxGain)}m)</span></div></div>`;
-}
-
-export function compareSummary(courses) {
+function compareSummaryHtml(courses) {
   if (courses.length < 2) return "";
-  const sorted = [...courses].sort((a, b) => a.max_down_pct - b.max_down_pct);
-  const easiest = sorted[0];
-  const hardest = sorted[sorted.length - 1];
+  const sorted = courses.slice().sort((a, b) => a.max_down_pct - b.max_down_pct);
+  const easiest = sorted[0], hardest = sorted[sorted.length - 1];
   return `<p class="cmp-summary">이 중 <strong>${esc(easiest.name)}</strong>의 최대 내리막이 <strong>−${fmt(easiest.max_down_pct)}%</strong>로 가장 완만하고, <strong>${esc(hardest.name)}</strong>은 <strong>−${fmt(hardest.max_down_pct)}%</strong>(${fmt(angleOf(hardest.max_down_pct))}°)로 가장 가파릅니다. 무릎 하중 차이는 <strong>${fmt(hardest.knee_load_ratio / easiest.knee_load_ratio)}배</strong>입니다.</p>`;
 }
 
-export function renderCompare(snapshot, fresh, base, slugs) {
-  const meta = snapshot.meta;
-  let selected = [];
-  if (slugs && slugs.length) selected = slugs.map((s) => snapshot.courses.find((c) => c.slug === s)).filter(Boolean).slice(0, 3);
-  if (selected.length < 2) selected = meta.top_reversal.map((s) => snapshot.courses.find((c) => c.slug === s)).filter(Boolean).slice(0, 3);
+export function renderCompare(snapshot, fresh, base, slugs = []) {
+  const courses = slugs.map((s) => snapshot.courses.find((c) => c.slug === s)).filter(Boolean);
   const canonical = absUrl(base, "/compare");
-  const title = `코스 나란히 비교 — 최대 내리막·무릎 하중 | ${APP_NAME}`;
-  const description = `고른 산행 코스 2~3곳의 최대 내리막 경사, 누적 상승, 무릎 하중, 고도 단면을 나란히 비교합니다. ${meta.week_label} GenRank AI 추천·실제 경로 분석 기준.`;
-  const jsonLd = [{ "@context": "https://schema.org", "@type": "WebPage", name: "코스 비교", url: canonical, description, isPartOf: { "@type": "WebApplication", name: APP_NAME, url: absUrl(base, "/") } }];
-  const picker = snapshot.courses.map((c) => {
-    const on = selected.some((s) => s.slug === c.slug);
-    return `<label class="pick ${on ? "is-on" : ""}"><input type="checkbox" class="js-cmp-pick" value="${esc(c.slug)}" ${on ? "checked" : ""}><span>${esc(c.name)}<small>${esc(c.region)} · ${fmt(c.max_down_pct)}%</small></span></label>`;
-  }).join("\n");
+  const title = `코스 비교 — 고도 단면·최대 내리막·무릎 하중 나란히 보기 | ${APP_NAME}`;
+  const description = "산행 코스 최대 3곳을 나란히 놓고 최대 내리막 경사, 무릎 하중, 누적 상승, 예상 시간을 비교합니다.";
+  const jsonLd = [{ "@context": "https://schema.org", "@type": "WebPage", name: title, url: canonical, description, isPartOf: { "@type": "WebApplication", name: APP_NAME, url: absUrl(base, "/") } }];
+  const rec = sortedRecommended(snapshot.courses).slice(0, 6);
+  const picker = `<div class="panel cmp-picker-panel"><div class="panel-head panel-head-plain"><h2>비교할 코스 고르기 <small id="cmp-pick-count">${courses.length}/3 선택</small></h2></div><div class="cmp-picker" id="cmp-picker">${rec.map((c) => `<label class="cmp-pick"><input type="checkbox" class="js-cmp-pick" value="${esc(c.slug)}"${courses.some((x) => x.slug === c.slug) ? " checked" : ""}><span>${esc(c.name)}<small>최대 내리막 ${fmt(c.max_down_pct)}%</small></span></label>`).join("")}</div><p class="small muted">목록은 반전 지수(실제 경사 − AI 완만 신호) 상위 6곳입니다. 전체 목록은 <a href="/courses">코스 탐색</a>에서 카드의 비교 버튼으로 담을 수 있어요.</p></div>`;
+  const live = courses.length >= 2
+    ? `${compareSummaryHtml(courses)}<div class="panel"><div class="panel-head panel-head-plain"><h2>고도 단면 겹쳐 보기</h2></div>${compareOverlaySvg(courses)}</div><div class="panel cmp-cards">${courses.map((c) => `<a class="cmp-card" href="${courseUrl(c.slug)}"><span class="cmp-region">${esc(c.region)}</span><strong>${esc(c.name)}</strong><span class="cmp-num ${c.max_down_pct >= 12 ? "is-hot" : "is-safe"}">−${fmt(c.max_down_pct)}%</span><span class="cmp-ratio">무릎 하중 ${fmt(c.knee_load_ratio)}배 · ${etaText(c.rt_min)}</span></a>`).join("")}</div>${compareTableHtml(courses)}`
+    : `<div class="panel cmp-empty" id="compare-live"><p class="saved-empty">비교하려면 코스를 2곳 이상 골라 주세요. (최대 3곳)</p></div>`;
   const content = `
 <section class="wrap page-head">
-  <p class="eyebrow"><a href="/">지형 분석</a> / 코스 비교</p>
-  <h1>두세 곳을 나란히 놓고 고르세요</h1>
-  <p class="lead">고도 단면·최대 내리막·무릎 하중을 같은 눈금으로 비교합니다. 저장한 코스(북마크)와 비교 담기 버튼이 여기에 그대로 이어집니다. 최대 3곳.</p>
+  <p class="eyebrow"><a href="/">홈</a> / 비교</p>
+  <h1>코스 비교</h1>
+  <p class="lead">최대 3곳을 나란히 놓고 최대 내리막 경사·무릎 하중·고도 단면을 비교합니다.</p>
 </section>
-<section class="wrap section section-compare">
-  <div class="panel picker-panel">
-    <div class="panel-head"><div><p class="eyebrow">코스 고르기</p><h2>비교할 코스 (최대 3곳)</h2></div><span class="pick-count" id="cmp-pick-count">${selected.length}/3 선택</span></div>
-    <div class="pick-grid" id="cmp-picker">${picker}</div>
-  </div>
-  <div id="compare-live" class="compare-live">
-    ${compareSummary(selected)}
-    <div class="panel cmp-chart-panel"><div class="panel-head"><div><p class="eyebrow">고도 단면 겹쳐 보기</p><h2>출발점 기준 상승 고도</h2></div></div>${compareOverlaySvg(selected)}</div>
-    <div class="panel cmp-card-panel"><div class="cmp-cards">${selected.map((c) => `<a class="cmp-card" href="${courseUrl(c.slug)}"><span class="cmp-region">${esc(c.region)}</span><strong>${esc(c.name)}</strong><span class="cmp-num ${c.max_down_pct >= 12 ? "is-hot" : "is-cool"}">−${fmt(c.max_down_pct)}%</span><span class="cmp-ratio">무릎 하중 ${fmt(c.knee_load_ratio)}배 · ${etaText(c.rt_min)}</span></a>`).join("")}</div></div>
-    ${compareTableHtml(snapshot, selected)}
-  </div>
-  <p class="cmp-share">이 비교를 공유할 링크: <code id="cmp-share-url">${esc(canonical + "?c=" + selected.map((c) => c.slug).join(","))}</code> <button type="button" class="btn btn-ghost btn-sm" id="cmp-copy">링크 복사</button></p>
+<section class="wrap section" id="compare-root">
+  ${picker}
+  <div id="compare-live-wrap">${live}</div>
+  <div class="cmp-share"><span class="small muted">이 비교의 링크:</span> <code id="cmp-share-url">${esc(absUrl(base, "/compare" + (courses.length ? "?c=" + courses.map((c) => c.slug).join(",") : "")))}</code> <button type="button" class="btn btn-outline btn-sm" id="cmp-copy">링크 복사</button></div>
 </section>`;
   return layout({ title, description, canonical, ogImage: absUrl(base, "/og/compare.png"), jsonLd, content, snapshot, fresh, navActive: "compare", base, page: "compare", scriptData: clientData(snapshot, base) });
 }
@@ -737,136 +913,75 @@ export function renderCompare(snapshot, fresh, base, slugs) {
 /* ------------------------------------------------------------------- saved */
 
 export function renderSaved(snapshot, fresh, base) {
-  const meta = snapshot.meta;
   const canonical = absUrl(base, "/saved");
-  const title = `내가 저장한 코스 · 비교 목록 | ${APP_NAME}`;
-  const description = "북마크한 산행 코스와 비교 목록을 한 곳에서 봅니다. 저장한 코스의 최대 내리막 경사와 무릎 하중을 바로 확인하세요.";
-  const jsonLd = [{ "@context": "https://schema.org", "@type": "WebPage", name: "나의 기록", url: canonical, description, isPartOf: { "@type": "WebApplication", name: APP_NAME, url: absUrl(base, "/") } }];
+  const title = `저장한 코스 — 내 북마크·비교 목록 | ${APP_NAME}`;
+  const description = "북마크한 산행 코스와 비교 목록을 다시 봅니다. 저장 정보는 서버로 전송되지 않고 이 브라우저에만 남습니다.";
+  const jsonLd = [{ "@context": "https://schema.org", "@type": "WebPage", name: title, url: canonical, description }];
   const content = `
 <section class="wrap page-head">
-  <p class="eyebrow"><a href="/">지형 분석</a> / 나의 기록</p>
-  <h1>저장한 코스와 비교 목록</h1>
-  <p class="lead">북마크와 ‘비교에 담기’는 이 브라우저에만 저장됩니다(localStorage). 서버로 전송되지 않아요.</p>
+  <p class="eyebrow"><a href="/">홈</a> / 저장한 코스</p>
+  <h1>저장한 코스</h1>
+  <p class="lead">북마크한 코스 <b id="saved-count">0</b>개 · 비교 목록 <b id="cmp-list-count">0</b>곳. 저장 정보는 서버로 전송되지 않고 이 브라우저에만 남습니다.</p>
 </section>
-<section class="wrap section">
-  <div class="panel saved-panel">
-    <div class="panel-head"><div><p class="eyebrow">내 코스</p><h2>저장한 코스 <span id="saved-count" class="count-pill">0</span></h2></div><a class="btn btn-ghost btn-sm" href="/courses">코스 더 둘러보기</a></div>
-    <div id="saved-list" class="saved-list"><p class="saved-empty">아직 저장한 코스가 없습니다. <a href="/courses">코스 목록</a>에서 카드의 북마크 아이콘을 눌러 담아 보세요.</p></div>
-  </div>
-  <div class="panel saved-panel">
-    <div class="panel-head"><div><p class="eyebrow">비교 목록</p><h2>비교에 담은 코스 <span id="cmp-list-count" class="count-pill">0</span></h2></div><a class="btn btn-primary btn-sm" href="/compare">비교 화면 열기 ${ICONS.arrow}</a></div>
-    <div id="cmp-list" class="saved-list"><p class="saved-empty">비교에 담은 코스가 없습니다. 카드의 비교 아이콘을 누르면 여기에 모입니다.</p></div>
-  </div>
-  <p class="saved-note">GenRank 측정 주 ${esc(meta.week_label)} 스냅샷 기준입니다. <a href="/methodology">데이터 출처와 한계</a></p>
+<section class="wrap section saved-section">
+  <div class="panel"><div class="panel-head panel-head-plain"><h2>북마크</h2><a class="mini-btn" href="/compare">비교 화면으로 ${ICONS.arrow}</a></div><div class="saved-list" id="saved-list"><p class="saved-empty">아직 저장한 코스가 없습니다. <a href="/courses">코스 탐색</a>에서 카드의 북마크 아이콘을 눌러 담아 보세요.</p></div></div>
+  <div class="panel"><div class="panel-head panel-head-plain"><h2>비교 목록</h2></div><div class="saved-list" id="cmp-list"><p class="saved-empty">비교에 담은 코스가 없습니다. 카드의 비교 아이콘을 누르면 여기에 모입니다.</p></div></div>
 </section>`;
-  return layout({ title, description, canonical, ogImage: absUrl(base, "/og/saved.png"), jsonLd, content, snapshot, fresh, navActive: "saved", base, page: "saved", scriptData: clientData(snapshot, base), noindex: true });
+  return layout({ title, description, canonical, ogImage: absUrl(base, "/og/saved.png"), jsonLd, content, snapshot, fresh, navActive: "", base, page: "saved", scriptData: clientData(snapshot, base) });
 }
 
-/* ------------------------------------------------------------- methodology */
+/* -------------------------------------------------------------- methodology */
 
 export function renderMethodology(snapshot, fresh, base) {
   const meta = snapshot.meta;
   const canonical = absUrl(base, "/methodology");
-  const ogImage = absUrl(base, "/og/methodology.png");
-  const title = `데이터 출처와 계산 방법 — GenRank API v2 · OpenStreetMap · SRTM 30m | ${APP_NAME}`;
-  const description = `무릎 괜찮아요?의 모든 숫자가 만들어지는 과정: GenRank API v2(${meta.week_label}, 방법론 v${meta.methodology_version}) AI 추천, OpenStreetMap 보행로, SRTM 30m 고도, 500m 지속 경사 정의, 무릎 하중 추정식과 한계를 투명하게 공개합니다.`;
-  const jsonLd = [{
-    "@context": "https://schema.org", "@type": "TechArticle", headline: "데이터 출처와 계산 방법", url: canonical, description,
-    inLanguage: "ko", dateModified: meta.generated_at, author: { "@type": "Person", name: "김민중" },
-    isPartOf: { "@type": "WebApplication", name: APP_NAME, url: absUrl(base, "/") },
-  }];
-  const cat = meta.categories["places-travel-mountains"];
-  const qRows = meta.questions.map((q) => `<tr><td><a href="https://www.genrank.com/ko-kr/q/${encodeURIComponent(q.slug)}" target="_blank" rel="noopener">${esc(q.text)}</a><code>${esc(q.slug)}</code></td><td class="num">${q.weeks_measured || "–"}주</td><td class="num">${q.answers}개 응답</td></tr>`).join("");
-  const sample = meta.questions.map((q) => q.sample ? `<blockquote class="sample"><p class="sample-head">${esc(q.text)} · <strong>${esc(q.sample.model)}</strong> 응답 예시 <small>(${esc(q.sample.measured_at || "")})</small></p><p>${esc(cleanMarkdown(q.sample.text))}</p></blockquote>` : "").join("");
+  const title = `데이터·방법론 — GenRank API v2 · OpenStreetMap · SRTM 30m | ${APP_NAME}`;
+  const description = `Slope의 숫자가 어디서 오는지 설명합니다. GenRank API v2 ${meta.week_label} 측정, OpenStreetMap 보행 경로, SRTM 30m 고도, 무릎 하중 공식과 한계, 주간 자동 갱신 구조.`;
+  const jsonLd = [{ "@context": "https://schema.org", "@type": "TechArticle", name: title, url: canonical, description, isPartOf: { "@type": "WebApplication", name: APP_NAME, url: absUrl(base, "/") } }];
+  const qList = (meta.questions || []).map((q) => `<li><a href="https://www.genrank.com/ko-kr/q/${encodeURIComponent(q.slug)}" target="_blank" rel="noopener">${esc(q.text)}</a> <small>· AI ${q.models.length}곳 · ${q.weeks_measured}주 측정</small></li>`).join("");
   const content = `
 <section class="wrap page-head">
-  <p class="eyebrow"><a href="/">지형 분석</a> / 무릎 건강 가이드</p>
-  <h1>데이터 출처와 계산 방법</h1>
-  <p class="lead">이 서비스의 모든 숫자는 세 가지 실제 공개 데이터에서 나옵니다: <strong>GenRank.com API v2</strong>의 AI 추천, <strong>OpenStreetMap</strong>의 실제 보행로, <strong>SRTM 30m</strong> 고도. 가짜 수치나 임의 보정은 없으며, 추정치는 추정치라고 표시합니다.</p>
+  <p class="eyebrow"><a href="/">홈</a> / 데이터·방법론</p>
+  <h1>데이터와 계산 방법</h1>
+  <p class="lead">Slope는 AI가 추천한 산의 ‘느낌’이 아니라, 실제 보행 경로의 내리막 경사와 고도로 숫자를 만듭니다. 가짜 수치나 임의 보정은 없습니다.</p>
 </section>
-<section class="wrap method">
+<section class="wrap section method-grid">
   <div class="panel">
-    <h2>1. AI 추천 — GenRank API v2</h2>
-    <p>GenRank는 AI 6곳(Claude Haiku 5.5 · Gemini 3.5 Flash-Lite · GPT-6 Luna · Google AI Overviews · Naver AI Tab · Naver AI Briefing)에 같은 질문을 던지고, 답변 속 추천 엔티티·순위·인용 출처를 매주 집계합니다. 무릎 괜찮아요?는 <strong>${esc(meta.week_label)}</strong>(${esc(meta.week_start)} 에디션, 방법론 v${esc(meta.methodology_version)})에 완료된 측정을 사전 스냅샷(<code>src/snapshot.json</code>)으로 담았고, Worker는 1시간에 한 번 <code>/runs?language=ko&amp;weeks=2</code>로 최신 완료 주만 가볍게 확인합니다. API 키는 Cloudflare Worker 시크릿에만 있으며 브라우저·소스·스냅샷 어디에도 없습니다.</p>
-    <table class="method-table">
-      <thead><tr><th>사용한 GenRank API v2 경로 (Base <code>https://www.genrank.com/api/v2</code>)</th><th>쓰임</th></tr></thead>
-      <tbody>
-        <tr><td><code>GET /runs?language=ko&amp;weeks=2</code></td><td>런타임 최신 완료 주 신선도 확인(1시간 캐시, 실패 시 스냅샷 주 표시)</td></tr>
-        <tr><td><code>GET /categories/places-travel-mountains/rankings?language=ko&amp;limit=100&amp;offset=…</code></td><td>‘산 및 등산로’ ${cat.total}곳 순위·점수·전주 대비 (${esc(cat.week_start)} 주)</td></tr>
-        <tr><td><code>GET /categories/places-travel-parks/rankings?language=ko&amp;limit=100&amp;offset=…</code></td><td>‘국립공원’ ${meta.categories["places-travel-parks"].total}곳 순위(월악산 국립공원 보조)</td></tr>
-        <tr><td><code>GET /questions/{slug}/results?language=ko</code></td><td>산 카테고리 질문 ${meta.questions.length}개의 AI 6곳 응답 원문·추천 엔티티·순위·인용</td></tr>
-        <tr><td><code>GET /entities/{id}/overview?language=ko</code></td><td>코스별 AI 설명·질문별 4주 언급률·평균 순위·인용 도메인</td></tr>
-        <tr><td><code>GET /categories/places-travel-mountains/questions?language=ko</code></td><td>질문 목록·측정 주수</td></tr>
-      </tbody>
-    </table>
-    <h3>분석한 GenRank 질문 ${meta.questions.length}개</h3>
-    <table class="method-table"><thead><tr><th>질문</th><th>측정</th><th>응답</th></tr></thead><tbody>${qRows}</tbody></table>
-    <p class="muted small">GenRank의 엔티티 설명(‘GenRank AI 요약’)은 GenRank가 제공한 요약문이며, ‘AI 완만 신호’는 ① 이 설명에 ‘가볍다·완만’ 같은 표현이 있는지 ② AI 응답 문장이 이 코스를 ‘쉬움·부담 없음·가볍다’로 소개하는지 ③ ‘초보자에게 가장 좋은 등산 코스는?’ 질문에서 답변 엔티티로 추천됐는지를 셉니다. 부정 표현(“초보에게 빡셀 수 있으므로” 등)은 제외합니다.</p>
+    <h2>1. AI 추천 데이터 — GenRank API v2</h2>
+    <p>GenRank.com API v2의 <strong>${esc(meta.week_label)}</strong>(${esc(meta.week_start)} 에디션 · 방법론 v${esc(meta.methodology_version)}) 측정 결과를 그대로 씁니다. 산 및 등산로 ${esc(meta.categories["places-travel-mountains"].total)}곳·국립공원 ${esc(meta.categories["places-travel-parks"].total)}곳 순위와, 질문 ${meta.questions.length}개에 대한 AI ${meta.model_names.length}곳(${esc(meta.model_names.join(", "))})의 응답 원문·인용 출처를 분석했습니다.</p>
+    <ul class="method-list">${qList}</ul>
+    <table class="api-table"><thead><tr><th>용도</th><th>GenRank API v2 호출 경로</th></tr></thead><tbody>
+      <tr><td>최신 측정 주 확인(런타임)</td><td><code>GET /v2/runs?language=ko&amp;weeks=2</code> → <code>/api/freshness</code> · <code>/api/genrank/runs</code></td></tr>
+      <tr><td>산·등산로 순위</td><td><code>GET /v2/categories/places-travel-mountains/rankings</code> (스냅샷 빌드)</td></tr>
+      <tr><td>질문별 응답 원문</td><td><code>GET /v2/questions/{slug}/results</code></td></tr>
+      <tr><td>개별 산 개요</td><td><code>GET /v2/entities/{id}/overview</code></td></tr>
+      <tr><td>실시간 상위 5곳(런타임)</td><td><code>GET /v2/categories/places-travel-mountains/rankings?limit=5</code> → <code>/api/genrank/live</code></td></tr>
+    </tbody></table>
+    <p class="small muted">API 키(<code>GENRANK_API_KEY</code>)는 Cloudflare Worker secret으로만 보관하며 소스·스냅샷·응답 어디에도 노출되지 않습니다. 주간 Cron(<code>scheduled</code> 핸들러)이 새 완료 주차를 확인합니다.</p>
   </div>
-
   <div class="panel">
-    <h2>2. 실제 보행로 — OpenStreetMap</h2>
-    <p>코스마다 <strong>들머리에서 정상(또는 종점)까지</strong>의 좌표를 OpenStreetMap(Nominatim·Overpass)에서 확인하고, 해당 지역의 보행 가능한 길(<code>highway=path·footway·steps·track·pedestrian·bridleway</code> + 연결에 필요한 도로)로 그래프를 만든 뒤, 두 지점을 잇는 최단 보행 경로를 Dijkstra로 계산했습니다. 비법정탐방로(<code>access=no</code>)는 제외했습니다.</p>
-    <ul class="method-list">
-      <li>경로는 지도에 그려진 실제 보행로를 따르지만, <strong>가장 짧은 경로</strong>이므로 현장 안내판의 추천 코스와 다를 수 있습니다.</li>
-      <li>도심 산(아차산·인왕산·남산 등)은 지하철역에서 출발해 골목·계단을 포함합니다.</li>
-      <li>‘왕복’ 코스는 정상까지 오른 길을 그대로 되돌아 내려온다고 가정합니다. ‘편도’로 표시된 길(북한산 둘레길 1구간, 오대산 선재길)은 편도 기준입니다.</li>
-    </ul>
-  </div>
-
-  <div class="panel">
-    <h2>3. 고도 — SRTM 30m (실패 시 Open-Meteo Copernicus 90m)</h2>
-    <p>경로를 <strong>16~30개 지점</strong>으로 등거리 샘플링하고, 각 지점의 실제 표고를 <a href="https://www.opentopodata.org/" target="_blank" rel="noopener">OpenTopoData의 SRTM 30m</a>에서 받았습니다. 일부 구간은 <a href="https://open-meteo.com/en/docs/elevation-api" target="_blank" rel="noopener">Open-Meteo Elevation API</a>(Copernicus DEM 90m)를 사용했으며, 어떤 소스를 썼는지 코스마다 표시합니다.</p>
-    <ul class="method-list">
-      <li>SRTM은 2000년 위성 레이더 측정 기반 30m 격자이며, 뾰족한 암봉 정상부 고도를 실제 표고보다 낮게 볼 수 있습니다.</li>
-      <li>지도에 그려진 보행로와 위성 격자 사이에 오차가 있어, 실제 계단 수·경사와 정확히 같지는 않습니다. 이 서비스의 단면은 <strong>추정 단면</strong>입니다.</li>
-      <li>단면은 들머리(0km)에서 정상·종점까지의 상행 고도이며, 하행 시에는 같은 경사를 반대 방향으로 내려옵니다.</li>
-    </ul>
-  </div>
-
-  <div class="panel">
-    <h2>4. 경사도와 무릎 하중 — 공식 그대로</h2>
-    <div class="formula-box">
-      <p><strong>① 구간 평균 경사(%)</strong> = (고도 변화 m ÷ 수평 이동 거리 m) × 100</p>
-      <p><strong>② 최대 내리막 경사</strong> = 지도 추적 고도를 3점 평활한 뒤, <strong>${snapshot.courses[0].window_m}m 이상 지속되는 창</strong> 중 가장 가파른 평균 경사. 짧은 한 칸의 DEM 튐(수직 절벽 오차)을 완화하고 ‘이어서 내려오는 급경사’를 보기 위해서입니다. 단일 130m 구간 최대값은 방법론 표에만 참고로 남겼습니다.</p>
-      <p><strong>③ 경사각</strong> = tan⁻¹(경사도 ÷ 100). 예: 34.2% → ${fmt(angleOf(34.2))}°</p>
-      <p><strong>④ 무릎 하중 배수</strong> = 1.2 + 0.08·d + 0.003·d² &nbsp;(d = 최대 내리막 경사 %, <strong>35% 상한</strong>). 평지는 체중의 1.2배, 급경사 내리막일수록 커지는 참고 추정식입니다. 70kg·최대 내리막에서의 kgf = 70 × 배수.</p>
-      <p><strong>⑤ 반전 지수</strong> = 최대 내리막 경사(%) + 14 × AI 완만 신호(0~3). ‘AI는 가볍다는데 실제로는 가파른’ 정도를 정렬하기 위한 자체 지표입니다.</p>
-      <p><strong>⑥ 위험 등급</strong> — 낮음: 12% 미만 · 주의: 12~20% · 높음: 20~30% · 매우 높음: 30% 이상(500m 지속 기준).</p>
-    </div>
-    <p class="muted small">※ 무릎 하중 배수는 생체역학 문헌에서 알려진 범위(평지 보행 약 1~1.5배, 계단·급경사 내리막에서 수 배)를 바탕으로 만든 <strong>참고용 추정식</strong>이며 개인의 근력·연령·보행 습관·부상 이력에 따라 달라집니다. 의학적 진단이나 치료 지침이 아닙니다. 무릎 통증이 있다면 전문가와 상담하세요.</p>
-  </div>
-
-  <div class="panel">
-    <h2>5. 한계와 정직하게 말할 것</h2>
-    <ul class="method-list">
-      <li>AI 추천은 <strong>${esc(meta.week_label)}</strong> 시점의 6개 AI 표면 응답 요약이며, 같은 질문에도 주마다 답이 달라질 수 있습니다. GenRank ⓘ 측정 주·방법론 버전을 함께 표기합니다.</li>
-      <li>OpenStreetMap 경로·SRTM 고도는 실제 등산로 안내도와 다를 수 있고, 통제·변경된 구간을 반영하지 못할 수 있습니다. 산행 전 국립공원공단·지자체 공지를 확인하세요.</li>
-      <li>‘AI의 말’ 인용문은 각 AI 응답 문장을 짧게 잘라 보여 주며, 문맥을 단순화할 수 있습니다. 원문은 GenRank의 질문 원문 링크에서 확인할 수 있습니다.</li>
-      <li>일부 코스(월악산·속리산·수락산·불암산·마니산 등)는 이번 주 산 카테고리 질문 응답 원문에서 이름이 직접 언급된 문장이 아직 없어, 질문별 합의 지표·GenRank AI 요약·인용 도메인만 보여 줍니다.</li>
-    </ul>
-  </div>
-
-  <div class="panel">
-    <h2>6. GenRank 질문별 실제 응답 예시 (원문 일부)</h2>
-    ${sample}
-    <p class="muted small">원문 전체는 <a href="https://www.genrank.com/ko-kr/c/places-travel-mountains" target="_blank" rel="noopener">GenRank.com</a>에서 확인하세요. 출처: GenRank.com API v2 · 측정 주 ${esc(meta.week_label)} (${esc(meta.week_start)} 에디션) · 방법론 v${esc(meta.methodology_version)}</p>
+    <h2>2. 실제 경로와 고도 — OpenStreetMap · SRTM 30m</h2>
+    <p>코스마다 실제 들머리 좌표에서 정상 좌표까지 OpenStreetMap 보행로(path·footway·steps·track·pedestrian 등) 그래프의 최단 보행 경로를 찾습니다. 그 경로를 거리 기준 16~30개 지점으로 나눠 표고를 받습니다(OpenTopoData SRTM 30m, 실패 시 Open-Meteo Copernicus DEM).</p>
+    <h2>3. 최대 내리막 경사</h2>
+    <p>경로의 표고를 3점 이동평균으로 살짝 다듬은 뒤, <strong>${meta.courses ? 500 : 500}m 지속 구간</strong>(짧은 코스는 경로의 40%)의 평균 기울기가 가장 큰 구간을 찾습니다. 왕복 코스는 정상에서 되돌아 내려올 때의 하강 기울기를, 편도 코스는 실제 진행 방향의 하강 기울기를 경사도(%)로 씁니다.</p>
+    <h2>4. 무릎 하중 추정식</h2>
+    <p><code>ratio(d) = 1.2 + 0.08·d + 0.003·d²</code> (d = 최대 내리막 경사도 %, 35% 상한) — 평지 보행을 체중의 1.2배로 보고, 내리막 경사가 가팔라질수록 무릎 충격이 커지는 것을 참고용으로 추정한 값입니다. 의학적 진단이 아닙니다.</p>
+    <h2>5. 한계</h2>
+    <ul class="method-list"><li>OpenTopoData SRTM 30m가 응답하지 않아 Copernicus DEM 90m로 대체된 코스는 실제 계단·바위의 짧은 변화를 완만하게 표현할 수 있습니다.</li><li>코스는 대표 들머리→정상 경로 한 개이며, 다른 등산로로 오르내리면 수치가 달라집니다.</li><li>날씨·노면 상태·개인 체력은 반영하지 않습니다.</li></ul>
+    <h2>6. 갱신</h2>
+    <p>스냅샷: ${esc(meta.generated_at)} · 측정 ${esc(String(meta.measured_from).slice(0, 10))} · 최신 확인: ${esc(freshnessLine(snapshot, fresh))}</p>
   </div>
 </section>`;
-  return layout({ title, description, canonical, ogImage, jsonLd, content, snapshot, fresh, navActive: "methodology", base, page: "methodology", scriptData: clientData(snapshot, base) });
+  return layout({ title, description, canonical, ogImage: absUrl(base, "/og/methodology.png"), jsonLd, content, snapshot, fresh, navActive: "", base, page: "methodology" });
 }
 
-/* ----------------------------------------------------------- 404 / robots */
+/* -------------------------------------------------------- misc / 404 / seo */
 
 export function renderNotFound(snapshot, fresh, base) {
-  const title = `페이지를 찾을 수 없어요 | ${APP_NAME}`;
-  const description = "요청하신 코스나 페이지를 찾을 수 없습니다. 코스 목록에서 다시 찾아보세요.";
-  const content = `<section class="wrap page-head notfound">
-    <p class="eyebrow">404</p><h1>요청하신 페이지를 찾을 수 없어요</h1>
-    <p class="lead">주소가 바뀌었거나 없는 코스입니다. <a href="/courses">코스 ${snapshot.courses.length}곳</a>에서 다시 찾아보세요.</p>
-    <p><a class="btn btn-primary" href="/">지형 분석 홈으로 ${ICONS.arrow}</a></p>
-  </section>`;
-  return layout({ title, description, canonical: absUrl(base, "/404"), ogImage: absUrl(base, "/og/home.png"), jsonLd: [], content, snapshot, fresh, navActive: "", base, page: "404", noindex: true });
+  const title = `페이지를 찾을 수 없습니다 | ${APP_NAME}`;
+  const description = "요청한 페이지가 없습니다. 코스 탐색에서 산행 코스를 찾아보세요.";
+  const content = `<section class="wrap page-head notfound"><p class="eyebrow">404</p><h1>찾으시는 페이지가 없어요</h1><p class="lead">주소를 다시 확인하거나 <a href="/courses">코스 탐색</a>에서 산행 코스를 찾아보세요.</p><a class="btn btn-primary" href="/courses">코스 탐색으로</a></section>`;
+  return layout({ title, description, canonical: absUrl(base, "/"), ogImage: absUrl(base, "/og/home.png"), content, snapshot, fresh, base, page: "404", noindex: true });
 }
 
 export function renderRobots(base) {
@@ -874,15 +989,8 @@ export function renderRobots(base) {
 }
 
 export function renderSitemap(snapshot, base) {
-  const meta = snapshot.meta;
-  const urls = [
-    ["/", "weekly", "1.0"],
-    ["/courses", "weekly", "0.9"],
-    ["/compare", "weekly", "0.7"],
-    ["/methodology", "monthly", "0.8"],
-    ...snapshot.courses.map((c) => [courseUrl(c.slug), "weekly", "0.9"]),
-  ];
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
-    urls.map(([p, freq, pri]) => `  <url><loc>${esc(absUrl(base, p))}</loc><lastmod>${meta.week_start}</lastmod><changefreq>${freq}</changefreq><priority>${pri}</priority></url>`).join("\n") +
-    `\n</urlset>\n`;
+  const now = String(snapshot.meta.generated_at || "").slice(0, 10);
+  const urls = ["/", "/courses", "/experience", "/match", "/compare", "/saved", "/methodology", ...snapshot.courses.map((c) => courseUrl(c.slug))]
+    .map((u) => `  <url><loc>${esc(absUrl(base, u))}</loc><lastmod>${now}</lastmod></url>`).join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`;
 }

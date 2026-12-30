@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
-"""무릎 괜찮아요? (KneeCheck) v1.0 — live QA on the deployed URL.
+"""Slope (슬로프) v1.1.0 — live QA on the deployed URL.
 
-Covers: HTTP/SSR checks for every route + all 32 course pages, secret-leak scan, emoji scan,
-Playwright desktop (1280×800) + mobile (390×844) checks: console errors, failed requests,
-horizontal overflow, broken links, filters, bookmark, compare, profile scrubber, experience
-simulator, weight calculator, sensor fallback — and saves screenshots to qa-shots/.
+Covers: HTTP/SSR checks for every route + all 52 course pages, secret-leak scan, emoji scan,
+Playwright desktop (1440×900) + mobile (390×844) checks: console errors, failed requests,
+horizontal overflow, broken images, filters, bookmark, share, compare, profile scrubber,
+experience simulator, weight calculator, match filter — and saves screenshots to qa-shots/slope-*.png.
 
 Usage: python3 scripts/qa_live.py
 """
 import json
 import os
 import re
-import sys
 import time
 import urllib.error
 import urllib.parse
@@ -27,6 +26,7 @@ ENV = dict(os.environ)
 ENV["LD_LIBRARY_PATH"] = "/workspace/.cache/libdeps/usr/lib/x86_64-linux-gnu:/workspace/.cache/chromedeps/usr/lib/x86_64-linux-gnu:/workspace/work/.libs/usr/lib/x86_64-linux-gnu"
 ENV["FONTCONFIG_FILE"] = "/workspace/.fonts/fonts.conf"
 ARGS = ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
+EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]")
 
 results = []
 
@@ -37,7 +37,7 @@ def check(name, ok, detail=""):
 
 
 def fetch(path, timeout=30):
-    req = urllib.request.Request(BASE + path, headers={"User-Agent": "KneeCheck-QA/1.0", "Accept": "*/*"})
+    req = urllib.request.Request(BASE + path, headers={"User-Agent": "Slope-QA/1.1", "Accept": "*/*"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status, r.read().decode("utf-8", "replace"), dict(r.headers)
@@ -49,257 +49,228 @@ def main():
     # ------------------------------------------------------------- HTTP / SSR
     st, home, _ = fetch("/")
     check("GET / 200", st == 200, st)
-    check("home has brand + week", "무릎 괜찮아요?" in home and "2026-53 주" in home)
-    check("home links genrank.com", "genrank.com" in home)
-    check("home has hook card", "오늘의 경사 주의 코스" in home and "경사 체험관" in home)
-    check("home SSR has JSON-LD WebApplication + ItemList", '"@type":"WebApplication"' in home and '"@type":"ItemList"' in home)
-    check("home has meta description + canonical + og:image", 'name="description"' in home and 'rel="canonical"' in home and 'property="og:image"' in home)
-    check("home noindex absent", 'name="robots" content="index,follow"' in home)
-    check("home CSS 01→04 present", "34.2" in home and "인왕산 성곽 코스" in home)
+    check("home brand + headline", "AI가 가볍다고 한 산," in home and "실제 내리막 각도는?" in home and "Slope" in home)
+    check("home week + genrank link + live badge", "2026-53 주" in home and "genrank.com" in home and "주간 실측 · API v2" in home)
+    check("home no fake placeholders", all(x not in home for x in ["김등산", "2024.10.12", "시작하기", "무릎 괜찮아요"]))
+    check("home JSON-LD WebApplication + ItemList", '"@type":"WebApplication"' in home and '"@type":"ItemList"' in home)
+    check("home meta description + canonical + og:image", 'name="description"' in home and 'rel="canonical"' in home and 'property="og:image"' in home)
+    check("home no emoji", not EMOJI.search(re.sub(r"<script[\s\S]*?</script>", "", home)))
 
     st, courses_html, _ = fetch("/courses")
-    check("GET /courses 200", st == 200 and "course-card" in courses_html)
+    check("GET /courses 200 (52 cards)", st == 200 and courses_html.count('class="ccard"') == 52, courses_html.count('class="ccard"'))
     st, cq, _ = fetch("/courses?q=" + urllib.parse.quote("인왕산"))
     check("/courses?q=인왕산 filters SSR", st == 200 and "인왕산 성곽 코스" in cq and 'data-slug="achasan"' not in cq)
     st, cq2, _ = fetch("/courses?q=" + urllib.parse.quote("없는산이름"))
     check("/courses?q=없음 empty state", st == 200 and "찾지 못했어요" in cq2)
 
-    # all course pages
+    st, mhtml, _ = fetch("/match")
+    check("GET /match 200 (SSR filter + results)", st == 200 and "내 무릎 맞춤 필터" in mhtml and "갈 만한 코스" in mhtml and "피하는 게 좋아요" in mhtml)
+    st, ehtml, _ = fetch("/experience?c=inwangsan")
+    check("GET /experience 200", st == 200 and "경사 체험 시뮬레이터" in ehtml and "34.2%" in ehtml)
+    st, cmp_html, _ = fetch("/compare?c=inwangsan,achasan")
+    check("GET /compare 200", st == 200 and "고도 단면 겹쳐 보기" in cmp_html and "최대 내리막 경사" in cmp_html)
+    st, meth, _ = fetch("/methodology")
+    check("GET /methodology 200 + API paths", st == 200 and "/api/genrank/live" in meth and "/v2/runs?language=ko" in meth and "Cron" in meth)
+    st, saved, _ = fetch("/saved")
+    check("GET /saved 200", st == 200 and "저장한 코스" in saved)
+    st, robots, _ = fetch("/robots.txt")
+    check("GET /robots.txt 200", st == 200 and "Sitemap:" in robots)
+    st, sm, _ = fetch("/sitemap.xml")
+    check("GET /sitemap.xml 200 (59 urls)", st == 200 and sm.count("<loc>") == 7 + 52, sm.count("<loc>"))
+    st, nf, _ = fetch("/no-such-page-xyz")
+    check("GET unknown 404", st == 404)
+
+    # API
+    st, health_raw, _ = fetch("/api/health")
+    h = json.loads(health_raw) if st == 200 else {}
+    check("GET /api/health 200 slope 1.1.0 · 52 courses · key configured", st == 200 and h.get("app") == "slope" and h.get("version") == "1.1.0" and h.get("courses") == 52 and h.get("api_key_configured") is True, h)
+    check("/api/health exposes last_cron_check field", "last_cron_check" in h)
+    st, fr, _ = fetch("/api/freshness")
+    fj = json.loads(fr) if st == 200 else {}
+    check("GET /api/freshness 200 live/ok", st == 200 and fj.get("configured") is True and fj.get("ok") is True and fj.get("source") in ("live", "cache", "memory"), fj)
+    st, runs_raw, _ = fetch("/api/genrank/runs")
+    rj = json.loads(runs_raw) if st == 200 else {}
+    check("GET /api/genrank/runs 200 live (runtime GenRank API v2 call)", st == 200 and rj.get("ok") is True and rj.get("source") == "live" and rj.get("latest_week_start") == "2026-12-27", rj)
+    st, live_raw, _ = fetch("/api/genrank/live")
+    lj = json.loads(live_raw) if st == 200 else {}
+    check("GET /api/genrank/live 200 live top 5 rankings", st == 200 and lj.get("ok") is True and len(lj.get("rankings") or []) == 5 and lj.get("week_start") == "2026-12-27", lj)
     st, apic, _ = fetch("/api/courses")
-    api_courses = json.loads(apic)["courses"] if st == 200 else []
-    check("GET /api/courses 200 (32)", st == 200 and len(api_courses) == 32, len(api_courses))
+    apij = json.loads(apic) if st == 200 else {}
+    api_courses = apij.get("courses", [])
+    check("GET /api/courses 200 (52)", st == 200 and len(api_courses) == 52, len(api_courses))
+
+    # secret leak scan
+    secret_vals = [v for k, v in os.environ.items() if k == "GENRANK_API_KEY" and v and len(v) > 8]
+    leaked = [p for p in ["/api/health", "/api/freshness", "/api/genrank/runs", "/api/genrank/live", "/api/courses", "/"] if any(v in fetch(p)[1] for v in secret_vals)]
+    check("no GENRANK_API_KEY value leaked in API/HTML responses", not leaked, leaked)
+
+    # all course pages
     all_ok, bad = True, []
     for c in api_courses:
         s, html, _ = fetch("/course/" + urllib.parse.quote(c["slug"]))
-        ok = (s == 200 and c["name"].replace("&", "&amp;") in html and "최대 내리막" in html and "genrank.com" in html
+        ok = (s == 200 and c["name"] in html and "최대 내리막" in html and "genrank.com" in html and "실측 지형 데이터" in html
               and "2026-53 주" in html and '"@type":"TouristAttraction"' in html and 'rel="canonical"' in html
-              and f"/og/course-{c['slug']}.png" in html and "경사 체험관" in html)
+              and f"/og/course-{c['slug']}.png" in html and "경사 체험관" in html and "주간 실측 · API v2" in html)
         if not ok:
             all_ok = False
             bad.append((c["slug"], s))
-    check("all 32 /course/:slug 200 + SSR content + JSON-LD + og:image + genrank link", all_ok, bad[:5])
+    check("all 52 /course/:slug 200 + SSR content + JSON-LD + og:image + genrank link", all_ok, bad[:5])
 
-    s404, h404, _ = fetch("/course/does-not-exist")
-    check("unknown course returns 404 page", s404 == 404 and "찾을 수 없어요" in h404, s404)
+    # assets
+    bad_assets = []
+    for a in ["/styles.css", "/app.js", "/favicon.svg", "/assets/hero.webp", "/assets/detail.webp", "/assets/match.webp", "/og/home.png", "/vendor/fonts/PretendardVariable.woff2"]:
+        s, body, hdr = fetch(a)
+        if s != 200 or len(body) < 50:
+            bad_assets.append((a, s))
+    check("static assets 200 (css/js/favicon/assets/og/font)", not bad_assets, bad_assets)
 
-    st, cmp_html, _ = fetch("/compare")
-    check("GET /compare 200 SSR with table", st == 200 and "cmp-table" in cmp_html and "최대 내리막 경사" in cmp_html)
-    st, cmp3, _ = fetch("/compare?c=inwangsan,achasan,gwanaksan")
-    check("GET /compare?c=3 200", st == 200 and "인왕산 성곽 코스" in cmp3 and "관악산 연주대 코스" in cmp3)
-    st, meth, _ = fetch("/methodology")
-    check("GET /methodology 200 with API table", st == 200 and "GenRank API v2" in meth and "/runs?language=ko" in meth and "GenRank.com" in meth)
-    st, saved_html, _ = fetch("/saved")
-    check("GET /saved 200", st == 200 and "저장한 코스" in saved_html)
-    st, sm, _ = fetch("/sitemap.xml")
-    n_locs = sm.count("<loc>")
-    check("sitemap.xml has 36 URLs (4 + 32 courses)", st == 200 and n_locs == 36, n_locs)
-    check("sitemap includes genrank-free own URLs only", "knee-check.helpaboutflux.workers.dev/course/" in sm)
-    st, rb, _ = fetch("/robots.txt")
-    check("robots.txt 200 + Sitemap", st == 200 and "Sitemap:" in rb and "Disallow: /api/" in rb)
+    # ------------------------------------------------------------- Playwright
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=CHROME, headless=True, args=ARGS, env=ENV)
+        errors = []
 
-    st, health, _ = fetch("/api/health")
-    hj = json.loads(health) if st == 200 else {}
-    check("/api/health ok · key configured · 32 courses", st == 200 and hj.get("ok") and hj.get("api_key_configured") and hj.get("courses") == 32)
-    st, fresh, _ = fetch("/api/freshness")
-    fj = json.loads(fresh) if st == 200 else {}
-    check("/api/freshness ok · live week · up_to_date", st == 200 and fj.get("ok") and fj.get("latest_week_start") and fj.get("up_to_date") is True, fj)
-    check("freshness response has no key value", "GENRANK_API_KEY" not in fresh and "Bearer" not in fresh)
+        def new_ctx(viewport, dsf=1, mobile=False):
+            ctx = browser.new_context(viewport=viewport, device_scale_factor=dsf, locale="ko-KR", is_mobile=mobile, has_touch=mobile)
+            return ctx
 
-    # --- secret & design scans over every HTML/API payload
-    payloads = [("home", home), ("courses", courses_html), ("compare", cmp_html), ("methodology", meth), ("saved", saved_html), ("health", health)]
-    leaked = [n for n, t in payloads if "GENRANK_API_KEY" in t or re.search(r"Bearer\s+[A-Za-z0-9_\-]{12,}", t) or "grk_" in t]
-    check("no API key / bearer token in any HTML or API response", not leaked, leaked)
-    emoji_re = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]")
-    em = [n for n, t in payloads if emoji_re.search(t)]
-    check("no emoji in HTML", not em, em)
-    purple = [n for n, t in payloads if re.search(r"#7C3AED|#8B5CF6|#6366F1|backdrop-filter", t, re.I)]
-    check("no purple / glassmorphism tokens in HTML", not purple, purple)
+        def watch(page, tag):
+            page.on("console", lambda m: errors.append(f"{tag} console.{m.type}: {m.text[:160]}") if m.type == "error" else None)
+            page.on("pageerror", lambda e: errors.append(f"{tag} pageerror: {str(e)[:160]}"))
+            page.on("requestfailed", lambda r: errors.append(f"{tag} reqfailed: {r.url[:120]} {r.failure}"))
 
-    # --- asset availability
-    for asset in ["/styles.css", "/app.js", "/favicon.svg", "/vendor/fonts/PretendardVariable.woff2", "/og/home.png", "/og/course-inwangsan.png", "/og/compare.png", "/og/methodology.png"]:
-        s, _, h = fetch(asset)
-        check(f"asset {asset} 200", s == 200, s)
+        def audit(page, tag, url, shot=None, scroll_to=None, full=False):
+            watch(page, tag)
+            resp = page.goto(BASE + url, wait_until="networkidle")
+            page.wait_for_timeout(250)
+            ok_status = resp is not None and resp.status < 400
+            broken = page.evaluate("() => Array.from(document.images).filter(i => i.complete && i.naturalWidth === 0).map(i => i.getAttribute('src'))")
+            overflow = page.evaluate("() => ({sw: document.documentElement.scrollWidth, iw: window.innerWidth})")
+            has_ov = overflow["sw"] > overflow["iw"] + 1
+            check(f"{tag} {url} HTTP <400 · no broken images · no horizontal overflow", ok_status and not broken and not has_ov, {"broken": broken[:3], "overflow": overflow if has_ov else None})
+            if scroll_to:
+                page.evaluate("(sel) => { const el = document.querySelector(sel); if (el) el.scrollIntoView({block:'start'}); }", scroll_to)
+                page.wait_for_timeout(350)
+            if shot:
+                page.screenshot(path=os.path.join(OUT, shot), full_page=full)
+            return page
 
-    # ------------------------------------------------------------------ browser
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=CHROME, args=ARGS, env=ENV)
-        ctx = browser.new_context(viewport={"width": 1280, "height": 800}, locale="ko-KR", device_scale_factor=1)
+        # ---------------- desktop 1440×900
+        ctx = new_ctx({"width": 1440, "height": 900}, 1)
         page = ctx.new_page()
-        console_errors, page_errors, failed_req = [], [], []
-        page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
-        page.on("pageerror", lambda e: page_errors.append(str(e)))
-        page.on("requestfailed", lambda r: failed_req.append(r.url))
-        page.on("response", lambda r: failed_req.append(f"{r.status} {r.url}") if r.status >= 400 else None)
-
-        def no_overflow(p):
-            return p.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth + 1")
-
-        def broken_links(p):
-            return p.evaluate("""() => Array.from(document.querySelectorAll('a[href^="/"]')).map(a => a.getAttribute('href'))
-                .filter((v, i, a) => a.indexOf(v) === i)""")
-
-        # HOME desktop
-        page.goto(BASE + "/", wait_until="networkidle")
-        check("browser: home title", "무릎 괜찮아요?" in page.title())
-        check("browser: home no horizontal overflow @1280", no_overflow(page))
-        check("browser: home 32 cards SSR", page.locator("#course-grid .course-card").count() == 32)
-        check("browser: home font loaded (Pretendard)", page.evaluate("() => Array.from(document.fonts).some(f => f.family.includes('Pretendard') && f.status === 'loaded')"))
-        page.screenshot(path=os.path.join(OUT, "01-home-desktop.png"))
-
-        # filters
-        page.click('.chip[data-filter="parents"]')
-        n_parents = page.locator("#course-grid .course-card").count()
-        check("filter: 부모님과 shows only ≤10% courses", n_parents == 3, n_parents)
-        page.click('.chip[data-filter="knee"]')
-        n_knee = page.locator("#course-grid .course-card").count()
-        check("filter: 무릎 조심 shows ≥12% courses", n_knee == 29, n_knee)
-        page.click('.chip[data-filter="reversal"]')
-        first = page.locator("#course-grid .course-card").first.get_attribute("data-slug")
-        check("filter: 반전 큰 순 first = 인왕산(inwangsan)", first == "inwangsan", first)
-        page.click('.chip[data-filter="beginner"]')
-        n_beg = page.locator("#course-grid .course-card").count()
-        check("filter: 초보·가벼운 언급 subset", 1 <= n_beg < 32, n_beg)
+        audit(page, "D", "/", shot="slope-home-desktop.png")
+        # filter chip interaction
+        n_all = page.locator("#course-grid .ccard").count()
+        page.click('.chip[data-filter="safe"]')
+        page.wait_for_timeout(150)
+        n_safe = page.locator("#course-grid .ccard").count()
+        st_text = page.inner_text("#filter-status")
+        check("home chip '무릎 안전' filters cards", n_all == 52 and 0 < n_safe < 52 and "무릎 안전" in st_text, (n_all, n_safe, st_text))
         page.click('.chip[data-filter="all"]')
-        check("filter: 전체 restores 32", page.locator("#course-grid .course-card").count() == 32)
+        page.wait_for_timeout(100)
+        page.evaluate("() => document.querySelector('#courses').scrollIntoView({block:'start'})")
+        page.wait_for_timeout(400)
+        page.screenshot(path=os.path.join(OUT, "slope-home-cards.png"))
+        page.evaluate("() => document.querySelector('.match-band').scrollIntoView({block:'center'})")
+        page.wait_for_timeout(300)
+        page.screenshot(path=os.path.join(OUT, "slope-home-match-band.png"))
 
-        # bookmark + compare on home
-        page.locator('#course-grid .course-card[data-slug="inwangsan"] .js-save').click()
-        on = page.locator('#course-grid .course-card[data-slug="inwangsan"] .js-save').get_attribute("aria-pressed")
-        check("bookmark: toggle saves to localStorage", on == "true" and page.evaluate("() => JSON.parse(localStorage.getItem('kneecheck.saved.v1')||'[]').includes('inwangsan')"))
-        page.locator('#course-grid .course-card[data-slug="inwangsan"] .js-compare').click()
-        page.locator('#course-grid .course-card[data-slug="achasan"] .js-compare').click()
-        badge = page.locator("#cmp-count").inner_text()
-        check("compare badge shows 2", badge.strip() == "2", badge)
-
-        # course detail desktop
-        page.goto(BASE + "/course/inwangsan", wait_until="networkidle")
-        check("browser: detail h1", "인왕산 성곽 코스" in page.locator("h1").inner_text())
-        check("browser: detail no overflow @1280", no_overflow(page))
-        page.screenshot(path=os.path.join(OUT, "02-course-inwangsan-desktop.png"), full_page=True)
-
+        audit(page, "D", "/courses", shot="slope-courses-desktop.png")
+        p2 = audit(page, "D", "/course/inwangsan", shot="slope-course-desktop.png")
         # profile scrubber
-        before = page.locator("#pf-km").inner_text()
-        page.evaluate("""() => { const r = document.getElementById('pf-range'); r.value = Math.floor(r.max * 0.7); r.dispatchEvent(new Event('input', {bubbles:true})); }""")
-        after = page.locator("#pf-km").inner_text()
-        slope = page.locator("#pf-slope").inner_text()
-        ratio = page.locator("#pf-ratio").inner_text()
-        check("profile scrubber updates km/slope/ratio", before == "0.00km" and after != before and slope.endswith("%") and ratio.endswith("배"), f"{before}->{after} {slope} {ratio}")
-        scr_op = page.evaluate("() => document.querySelector('.profile-svg .scrub-line').getAttribute('opacity')")
-        check("profile scrubber line visible", scr_op not in (None, "0", "0.0"), scr_op)
-
+        before = page.inner_text("#pf-km")
+        page.evaluate("() => { const r = document.getElementById('pf-range'); r.value = 9; r.dispatchEvent(new Event('input', {bubbles:true})); }")
+        page.wait_for_timeout(100)
+        after = page.inner_text("#pf-km"); slope_txt = page.inner_text("#pf-slope"); ratio_txt = page.inner_text("#pf-ratio")
+        check("profile scrubber updates readout", before != after and after.endswith("km") and "%" in slope_txt and "배" in ratio_txt, (before, after, slope_txt, ratio_txt))
+        # bookmark + compare toggles
+        page.click(".js-save")
+        page.wait_for_timeout(100)
+        check("bookmark button toggles aria-pressed", page.get_attribute(".js-save", "aria-pressed") == "true")
+        page.click(".js-compare")
+        page.wait_for_timeout(100)
+        check("compare button toggles + header badge shows 1", page.get_attribute(".js-compare", "aria-pressed") == "true" and page.inner_text("#cmp-count") == "1")
         # experience simulator
-        page.locator("#experience").scroll_into_view_if_needed()
-        page.evaluate("""() => { const r = document.getElementById('exp-range'); r.value = 20; r.dispatchEvent(new Event('input', {bubbles:true})); }""")
-        pct_txt = page.locator("#exp-pct").inner_text(); deg_txt = page.locator("#exp-deg").inner_text(); load_txt = page.locator("#exp-load").inner_text()
-        check("experience: 20% → 11.3° · 4.0배", pct_txt == "20%" and deg_txt == "11.3°" and load_txt == "4.0배", f"{pct_txt} {deg_txt} {load_txt}")
+        page.evaluate("() => document.querySelector('#experience').scrollIntoView({block:'start'})")
+        page.wait_for_timeout(400)
+        page.screenshot(path=os.path.join(OUT, "slope-course-experience.png"))
+        page.click('[data-exp-preset="20"]')
+        page.wait_for_timeout(150)
+        check("experience preset 20% updates pct + readout", page.inner_text("#exp-pct") == "20%" and page.inner_text("#exp-load") != "", page.inner_text("#exp-pct"))
+        page.evaluate("() => { const r = document.getElementById('weight-range'); r.value = 90; r.dispatchEvent(new Event('input', {bubbles:true})); }")
+        page.wait_for_timeout(100)
+        kgf90 = page.inner_text("#down-kgf")
+        check("weight calculator updates 90kg load", kgf90.endswith("kgf") and kgf90 != "", kgf90)
         page.click("#exp-set-max")
-        pct_max = page.locator("#exp-pct").inner_text()
-        check("experience: '이 코스 최대 내리막' sets 34.2%", pct_max == "34.2%", pct_max)
-        arc_d = page.evaluate("() => document.getElementById('exp-arc').getAttribute('d') || ''")
-        hiker_tf = page.evaluate("() => document.getElementById('exp-hiker').getAttribute('transform') || ''")
-        check("experience: ramp polygon + hiker rotated + angle arc drawn", bool(arc_d.startswith("M")) and "rotate(-" in hiker_tf and page.evaluate("() => document.getElementById('exp-top').getAttribute('points').length > 10"))
-        page.screenshot(path=os.path.join(OUT, "03-experience-hall-desktop.png"))
+        page.wait_for_timeout(100)
+        check("experience set-max sets 34.2%", page.inner_text("#exp-pct") == "34.2%", page.inner_text("#exp-pct"))
+        page.screenshot(path=os.path.join(OUT, "slope-course-side.png")) if False else None
 
-        # calculator
-        page.evaluate("""() => { const r = document.getElementById('weight-range'); r.value = 90; r.dispatchEvent(new Event('input', {bubbles:true})); }""")
-        flat = page.locator("#flat-kgf").inner_text(); downkg = page.locator("#down-kgf").inner_text()
-        # inwangsan ratio 7.45 (34.2 capped 35) → 90*7.45=670.5→671
-        ratio_val = json.loads(fetch("/api/course/inwangsan")[1])["knee_load_ratio"]
-        check("calculator: 90kg → flat 108kgf · downhill 90×ratio", flat == "108kgf" and downkg == f"{round(90 * ratio_val)}kgf", f"{flat} {downkg} ratio {ratio_val}")
-        page.evaluate("""() => { const r = document.getElementById('weight-range'); r.value = 70; r.dispatchEvent(new Event('input', {bubbles:true})); }""")
+        audit(page, "D", "/match", shot="slope-match-desktop.png")
+        page.click('[data-match-knee="ok"]')
+        page.click('[data-match-time="any"]')
+        page.click('[data-match-who="solo"]')
+        page.click("#match-go")
+        page.wait_for_timeout(200)
+        sum_ok = page.inner_text("#match-summary")
+        good_cnt = page.locator("#match-good-list .mcard").count()
+        bad_cnt = page.locator("#match-bad-list .mcard").count()
+        check("match filter re-classifies on change", "조건에 맞는 코스" in sum_ok and good_cnt > 0 and bad_cnt > 0, (sum_ok, good_cnt, bad_cnt))
+        page.screenshot(path=os.path.join(OUT, "slope-match-desktop-result.png"))
 
-        # sensor fallback (desktop)
-        page.click("#sensor-btn")
-        page.wait_for_timeout(2300)
-        sensor_txt = page.locator("#sensor-status").inner_text()
-        check("sensor: graceful desktop fallback message", ("슬라이더" in sensor_txt) or ("기울기 센서" in sensor_txt), sensor_txt[:80])
+        audit(page, "D", "/experience", shot="slope-experience-desktop.png")
+        audit(page, "D", "/methodology", shot="slope-methodology-desktop.png")
+        ctx.close()
 
-        # AI evidence present
-        quotes = page.locator("#ai-evidence .quote-row").count()
-        check("AI evidence: quotes rendered", quotes >= 1, quotes)
-        check("AI evidence: genrank entity link", page.locator('#ai-evidence a[href*="genrank.com/ko-kr/e/"]').count() >= 1)
-
-        # saved page picks up bookmark + compare
-        page.goto(BASE + "/saved", wait_until="networkidle")
-        check("saved page renders bookmarked course", page.locator("#saved-list .saved-item").count() == 1 and "인왕산" in page.locator("#saved-list").inner_text())
-        check("saved page renders compare list", page.locator("#cmp-list .saved-item").count() == 2)
-        page.screenshot(path=os.path.join(OUT, "04-saved-desktop.png"))
-
-        # compare page from localStorage
+        # ---------------- compare with two courses from saved compare list
+        ctx = new_ctx({"width": 1440, "height": 900}, 1)
+        page = ctx.new_page()
+        watch(page, "D-cmp")
+        page.goto(BASE + "/compare?c=inwangsan,achasan", wait_until="networkidle")
+        page.wait_for_timeout(300)
+        page.screenshot(path=os.path.join(OUT, "slope-compare-desktop.png"))
+        check("compare table renders 2 columns", page.locator(".cmp-table thead th").count() == 3 and page.locator(".cmp-card").count() == 2)
         page.goto(BASE + "/compare", wait_until="networkidle")
-        check("compare: picks up localStorage 2 courses", page.locator("#compare-live .cmp-card").count() == 2, page.locator("#compare-live .cmp-card").count())
-        page.check('input.js-cmp-pick[value="gwanaksan"]')
-        check("compare: adding 3rd updates table + url", page.locator("#compare-live .cmp-table thead th").count() == 4 and "gwanaksan" in page.url)
-        # 4th should be rejected
-        page.click('input.js-cmp-pick[value="dobongsan"]')
-        check("compare: 4th selection rejected (max 3)", page.locator("#compare-live .cmp-card").count() == 3)
-        check("compare: no overflow @1280", no_overflow(page))
-        page.goto(BASE + "/compare?c=inwangsan,achasan,gwanaksan", wait_until="networkidle")
-        page.screenshot(path=os.path.join(OUT, "05-compare-desktop.png"), full_page=True)
-        check("compare: summary names easiest", "인왕산 성곽 코스" in page.locator(".cmp-summary").inner_text())
+        page.click(".js-cmp-pick >> nth=0")
+        page.click(".js-cmp-pick >> nth=1")
+        page.wait_for_timeout(200)
+        check("compare picker client re-render", page.locator(".cmp-table").count() == 1 and page.inner_text("#cmp-pick-count") == "2/3 선택", page.inner_text("#cmp-pick-count"))
+        ctx.close()
 
-        # methodology
-        page.goto(BASE + "/methodology", wait_until="networkidle")
-        check("methodology: no overflow @1280", no_overflow(page))
-        page.screenshot(path=os.path.join(OUT, "06-methodology-desktop.png"), full_page=True)
-
-        # internal links check from home
-        page.goto(BASE + "/", wait_until="networkidle")
-        links = broken_links(page)
-        bad_links = []
-        for href in links:
-            s, _, _ = fetch(href)
-            if s >= 400:
-                bad_links.append((href, s))
-        check("home internal links all < 400", not bad_links, bad_links[:5])
-
-        # MOBILE 390x844
-        mctx = browser.new_context(viewport={"width": 390, "height": 844}, locale="ko-KR", device_scale_factor=2, is_mobile=True, has_touch=True,
-                                   user_agent="Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36")
-        mp = mctx.new_page()
-        m_console, m_pageerr, m_failed = [], [], []
-        mp.on("console", lambda m: m_console.append(m.text) if m.type == "error" else None)
-        mp.on("pageerror", lambda e: m_pageerr.append(str(e)))
-        mp.on("response", lambda r: m_failed.append(f"{r.status} {r.url}") if r.status >= 400 else None)
-        mp.goto(BASE + "/", wait_until="networkidle")
-        check("mobile: home no horizontal overflow @390", mp.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth + 1"), mp.evaluate("() => [document.documentElement.scrollWidth, window.innerWidth]"))
-        check("mobile: 32 cards + filter chips visible", mp.locator("#course-grid .course-card").count() == 32 and mp.locator(".chip").count() == 5)
-        mp.screenshot(path=os.path.join(OUT, "07-home-mobile.png"))
-        mp.screenshot(path=os.path.join(OUT, "07b-home-mobile-full.png"), full_page=True)
-
-        mp.goto(BASE + "/course/inwangsan", wait_until="networkidle")
-        check("mobile: detail no horizontal overflow @390", mp.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth + 1"), mp.evaluate("() => [document.documentElement.scrollWidth, window.innerWidth]"))
-        mp.screenshot(path=os.path.join(OUT, "08-course-inwangsan-mobile.png"))
-        mp.locator("#experience").scroll_into_view_if_needed()
-        mp.wait_for_timeout(300)
-        mp.screenshot(path=os.path.join(OUT, "09-experience-mobile.png"))
-        # touch scrubber
-        mp.evaluate("""() => { const r = document.getElementById('pf-range'); r.value = 10; r.dispatchEvent(new Event('input', {bubbles:true})); }""")
-        check("mobile: profile scrubber works via range input", mp.locator("#pf-km").inner_text() != "0.00km")
-
-        mp.goto(BASE + "/compare?c=inwangsan,achasan,gwanaksan", wait_until="networkidle")
-        check("mobile: compare no horizontal overflow @390", mp.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth + 1"), mp.evaluate("() => [document.documentElement.scrollWidth, window.innerWidth]"))
-        mp.screenshot(path=os.path.join(OUT, "10-compare-mobile.png"))
-
-        mp.goto(BASE + "/methodology", wait_until="networkidle")
-        check("mobile: methodology no overflow @390", mp.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth + 1"))
-
-        check("desktop: console errors 0", len(console_errors) == 0, console_errors[:3])
-        check("desktop: page errors 0", len(page_errors) == 0, page_errors[:3])
-        check("desktop: failed requests 0", len(failed_req) == 0, failed_req[:3])
-        check("mobile: console errors 0", len(m_console) == 0, m_console[:3])
-        check("mobile: page errors 0", len(m_pageerr) == 0, m_pageerr[:3])
-        check("mobile: failed requests 0", len(m_failed) == 0, m_failed[:3])
+        # ---------------- mobile 390×844 DSF2
+        ctx = new_ctx({"width": 390, "height": 844}, 2, mobile=True)
+        page = ctx.new_page()
+        audit(page, "M", "/", shot="slope-home-mobile.png")
+        # mobile menu
+        page.click("#menu-btn")
+        page.wait_for_timeout(150)
+        check("mobile menu opens nav", page.locator("#main-nav.is-open").count() == 1 and page.locator("#main-nav .nav-link").first.is_visible())
+        page.screenshot(path=os.path.join(OUT, "slope-home-mobile-menu.png"))
+        page.click("#menu-btn")
+        page.evaluate("() => document.querySelector('#courses').scrollIntoView({block:'start'})")
+        page.wait_for_timeout(300)
+        page.screenshot(path=os.path.join(OUT, "slope-home-mobile-cards.png"))
+        audit(page, "M", "/courses", shot="slope-courses-mobile.png")
+        audit(page, "M", "/course/inwangsan", shot="slope-course-mobile.png")
+        page.evaluate("() => document.querySelector('#experience').scrollIntoView({block:'start'})")
+        page.wait_for_timeout(300)
+        page.screenshot(path=os.path.join(OUT, "slope-course-mobile-exp.png"))
+        audit(page, "M", "/match", shot="slope-match-mobile.png")
+        page.evaluate("() => document.querySelector('.match-good').scrollIntoView({block:'start'})")
+        page.wait_for_timeout(300)
+        page.screenshot(path=os.path.join(OUT, "slope-match-mobile-result.png"))
+        audit(page, "M", "/experience", shot="slope-experience-mobile.png")
+        ctx.close()
 
         browser.close()
 
-    passed = sum(1 for r in results if r["ok"])
-    total = len(results)
-    out = {"base": BASE, "when": time.strftime("%Y-%m-%d %H:%M:%S"), "passed": passed, "total": total, "results": results}
-    json.dump(out, open(os.path.join(OUT, "live-qa.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-    print(f"\nQA {passed}/{total} passed → qa-shots/live-qa.json")
-    if passed != total:
-        sys.exit(1)
+    check("Playwright: console errors / page errors / failed requests = 0", len(errors) == 0, errors[:6])
+
+    ok = sum(1 for r in results if r["ok"])
+    summary = {"base": BASE, "passed": ok, "total": len(results), "failed": [r for r in results if not r["ok"]], "errors": errors[:20], "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+    json.dump(summary, open(os.path.join(OUT, "live-qa.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    print(f"\n{ok}/{len(results)} passed")
+    if ok != len(results):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

@@ -1,10 +1,10 @@
-// 무릎 괜찮아요? (KneeCheck) — Cloudflare Worker: SSR pages + JSON API + GenRank freshness.
+// Slope (슬로프) v1.1.0 — Cloudflare Worker: SSR pages + JSON API + GenRank API v2 freshness & weekly Cron.
 // Worker: knee-check · https://knee-check.helpaboutflux.workers.dev
-import snapshot from "./snapshot.json";
-import { checkFreshness } from "./lib/genrank.js";
+import snapshot from "./snapshot.json" with { type: "json" };
+import { checkFreshness, fetchRunsLive, fetchLiveRankings, runScheduledCheck, getCronStatus } from "./lib/genrank.js";
 import {
-  VERSION, renderHome, renderCourses, renderCourse, renderCompare, renderMethodology,
-  renderSaved, renderNotFound, renderRobots, renderSitemap, courseUrl,
+  VERSION, APP_NAME, renderHome, renderCourses, renderCourse, renderCompare, renderMethodology,
+  renderSaved, renderNotFound, renderRobots, renderSitemap, renderMatch, renderExperience, courseUrl,
 } from "./lib/render.js";
 
 const HTML_HEADERS = {
@@ -68,18 +68,29 @@ export default {
     // Lightweight API surface
     if (path.startsWith("/api/")) {
       if (path === "/api/health") {
+        const cron = await getCronStatus();
         return json({
-          ok: true, app: "knee-check", version: VERSION, courses: snapshot.courses.length,
+          ok: true, app: "slope", name: APP_NAME, version: VERSION, courses: snapshot.courses.length,
           week_start: snapshot.meta.week_start, week_label: snapshot.meta.week_label,
           methodology_version: snapshot.meta.methodology_version,
           snapshot_generated_at: snapshot.meta.generated_at,
           api_key_configured: !!(env && env.GENRANK_API_KEY),
+          genrank_api_base: snapshot.meta.genrank_base,
           site_base: base,
+          last_cron_check: cron,
         });
       }
       if (path === "/api/freshness") {
         const fresh = await checkFreshness(env, snapshot.meta, ctx);
         return json({ ...fresh, checked_at: new Date().toISOString() });
+      }
+      if (path === "/api/genrank/runs") {
+        const runs = await fetchRunsLive(env);
+        return json({ ...runs, snapshot_week_start: snapshot.meta.week_start, snapshot_week_label: snapshot.meta.week_label, checked_at: new Date().toISOString() });
+      }
+      if (path === "/api/genrank/live") {
+        const live = await fetchLiveRankings(env, 5);
+        return json({ ...live, snapshot_week_start: snapshot.meta.week_start, snapshot_week_label: snapshot.meta.week_label, checked_at: new Date().toISOString() });
       }
       if (path === "/api/courses") {
         return json({ week_label: snapshot.meta.week_label, count: snapshot.courses.length, courses: snapshot.courses.map(slimCourse) });
@@ -102,23 +113,22 @@ export default {
 
     // Freshness is checked once an hour per isolate / colo (memory → Cache API → GenRank /runs)
     let fresh = null;
-    try {
-      fresh = await checkFreshness(env, snapshot.meta, ctx);
-    } catch { fresh = null; }
+    try { fresh = await checkFreshness(env, snapshot.meta, ctx); } catch { fresh = null; }
 
-    if (path === "/") {
-      return html(renderHome(snapshot, fresh, base));
-    }
+    if (path === "/") return html(renderHome(snapshot, fresh, base));
     if (path === "/courses") {
       const q = url.searchParams.get("q") || "";
       return html(renderCourses(snapshot, fresh, base, q));
     }
-    if (path === "/methodology") {
-      return html(renderMethodology(snapshot, fresh, base));
+    if (path === "/match") {
+      const q = { knee: url.searchParams.get("knee"), time: url.searchParams.get("time"), who: url.searchParams.get("who") };
+      return html(renderMatch(snapshot, fresh, base, q));
     }
-    if (path === "/saved") {
-      return html(renderSaved(snapshot, fresh, base));
+    if (path === "/experience") {
+      return html(renderExperience(snapshot, fresh, base, url.searchParams.get("c") || ""));
     }
+    if (path === "/methodology") return html(renderMethodology(snapshot, fresh, base));
+    if (path === "/saved") return html(renderSaved(snapshot, fresh, base));
     if (path === "/compare") {
       const slugs = pickCourses(url.searchParams.get("c"));
       return html(renderCompare(snapshot, fresh, base, slugs.map((c) => c.slug)));
@@ -130,11 +140,21 @@ export default {
       return html(renderCourse(snapshot, c, fresh, base, snapshot.courses));
     }
 
-    // Anything else: let static assets answer when present (e.g. /og/*.png), else 404 page
+    // Anything else: let static assets answer when present (e.g. /og/*.png, /assets/*.webp), else 404 page
     if (env && env.ASSETS && /\.[a-z0-9]+$/i.test(path)) {
       const assetRes = await env.ASSETS.fetch(request);
       if (assetRes.status !== 404) return assetRes;
     }
     return html(renderNotFound(snapshot, fresh, base), 404);
+  },
+
+  // Weekly Cron Trigger (wrangler.toml [triggers] crons): verify the latest completed GenRank week at runtime.
+  async scheduled(event, env, ctx) {
+    const p = runScheduledCheck(env, snapshot.meta).then((s) => {
+      console.log(JSON.stringify({ cron: "genrank-weekly-check", scheduled_at: event && event.scheduledTime ? new Date(event.scheduledTime).toISOString() : null, ...s }));
+      return s;
+    }).catch((e) => console.log(JSON.stringify({ cron: "genrank-weekly-check", ok: false, error: String(e).slice(0, 120) })));
+    if (ctx && ctx.waitUntil) ctx.waitUntil(p);
+    return p;
   },
 };
