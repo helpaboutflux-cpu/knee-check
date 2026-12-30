@@ -51,6 +51,121 @@
   }
   function classOf(d) { d = Number(d) || 0; return d < 12 ? "safe" : d < 25 ? "care" : "hard"; }
 
+  /* ------------------------------------------------- v1.2.0 내 산행 레벨 (core) */
+  var KEY_PROFILE = "slope.profile.v1";
+  var LSYS = (DATA.meta && DATA.meta.level && DATA.meta.level.system) || [
+    { level: 1, name: "산책 입문" }, { level: 2, name: "둘레길" }, { level: 3, name: "중급 능선" }, { level: 4, name: "바위길 숙련" }, { level: 5, name: "급경사 마스터" }
+  ];
+  var LRULES = (DATA.meta && DATA.meta.level && DATA.meta.level.rules) || { down: { 2: 12, 3: 20, 4: 30, 5: 40 }, count: { 2: 2, 3: 4, 4: 6 }, l5SteepCount: 2, l5MinTotal: 4, l5FallbackTotal: 10, stingRatioCap: 0.5 };
+  var FEEL_LABEL = { easy: "편했음", normal: "보통", sting: "무릎 시큰" };
+
+  function readProfile() {
+    var visited = {};
+    try {
+      var raw = JSON.parse(localStorage.getItem(KEY_PROFILE) || "null");
+      if (raw && raw.visited && typeof raw.visited === "object") {
+        Object.keys(raw.visited).forEach(function (slug) {
+          if (!bySlug[slug]) return;
+          var f = raw.visited[slug] && raw.visited[slug].feel;
+          visited[slug] = { feel: (f === "easy" || f === "normal" || f === "sting") ? f : "normal" };
+        });
+      }
+    } catch (e) { /* private mode / bad json */ }
+    return { visited: visited };
+  }
+  function writeProfile(p) {
+    try { localStorage.setItem(KEY_PROFILE, JSON.stringify({ v: 1, visited: p.visited, updatedAt: new Date().toISOString() })); } catch (e) { /* private mode */ }
+  }
+  function hasVisited() { return Object.keys(readProfile().visited).length > 0; }
+  function levelInfo(n) { return LSYS[Math.max(0, Math.min(LSYS.length - 1, (Number(n) || 1) - 1))]; }
+  function courseTier(d) { d = Number(d) || 0; return d >= 40 ? 5 : d >= 30 ? 4 : d >= 20 ? 3 : d >= 12 ? 2 : 1; }
+
+  function nextHint(level, st) {
+    var R = LRULES;
+    if (level === 1) return "최대 내리막 12%↑ 코스 1곳 또는 코스 2곳 (현재 " + st.count + "곳 · 최고 " + fx(st.maxDown) + "%)";
+    if (level === 2) return "최대 내리막 20%↑ 코스 1곳 또는 코스 4곳 (현재 " + st.count + "곳 · 최고 " + fx(st.maxDown) + "%)";
+    if (level === 3) return "최대 내리막 30%↑ 코스 1곳 또는 코스 6곳 (현재 " + st.count + "곳 · 최고 " + fx(st.maxDown) + "%)";
+    if (level === 4) return "최대 내리막 40%↑ 코스 2곳(총 4코스 이상) 또는 코스 10곳 (현재 40%↑ " + st.steep40 + "곳 · 총 " + st.count + "곳)";
+    return "";
+  }
+
+  function currentCalc() {
+    var p = readProfile();
+    var seen = [];
+    Object.keys(p.visited).forEach(function (slug) { if (bySlug[slug]) seen.push({ c: bySlug[slug], feel: p.visited[slug].feel }); });
+    var count = seen.length;
+    var maxDown = 0, maxRatio = 0, steep40 = 0, stingCount = 0, easyCount = 0;
+    seen.forEach(function (x) {
+      maxDown = Math.max(maxDown, Number(x.c.down) || 0);
+      maxRatio = Math.max(maxRatio, Number(x.c.ratio) || 0);
+      if ((Number(x.c.down) || 0) >= LRULES.down[5]) steep40++;
+      if (x.feel === "sting") stingCount++;
+      if (x.feel === "easy") easyCount++;
+    });
+    var stingRatio = count ? stingCount / count : 0;
+    var level = 1;
+    if (count) {
+      if (maxDown >= LRULES.down[2] || count >= LRULES.count[2]) level = 2;
+      if (maxDown >= LRULES.down[3] || count >= LRULES.count[3]) level = 3;
+      if (maxDown >= LRULES.down[4] || count >= LRULES.count[4]) level = 4;
+      if ((steep40 >= LRULES.l5SteepCount && count >= LRULES.l5MinTotal) || count >= LRULES.l5FallbackTotal) level = 5;
+    }
+    var kneeCapped = stingRatio >= LRULES.stingRatioCap && stingCount >= 1;
+    var capLevel = kneeCapped ? Math.max(1, level - 1) : level;
+    var info = levelInfo(level), ninfo = level < 5 ? levelInfo(level + 1) : null;
+    return {
+      level: level, name: info.name, visitedCount: count, maxDown: maxDown, maxRatio: maxRatio,
+      steep40: steep40, stingCount: stingCount, easyCount: easyCount, stingRatio: stingRatio,
+      kneeCapped: kneeCapped, capLevel: capLevel,
+      next: ninfo ? { level: ninfo.level, name: ninfo.name, hint: nextHint(level, { count: count, maxDown: maxDown, steep40: steep40 }) } : null
+    };
+  }
+
+  function courseStatusOf(c, calc) {
+    if (readProfile().visited[c.slug]) return { key: "visited", label: "다녀옴" };
+    var t = courseTier(c.down), cap = calc ? calc.capLevel : 1;
+    if (t <= cap) return { key: "match", label: "딱 맞음" };
+    if (t === cap + 1) return { key: "caution", label: "무릎 주의" };
+    return { key: "hard", label: "아직 도전적" };
+  }
+
+  function matchDefaults(calc) {
+    if (!calc || !calc.visitedCount) return null;
+    var knee = (calc.stingCount >= 2 && calc.stingRatio >= 0.75) ? "protect" : (calc.stingRatio >= 0.5 ? "sting" : (calc.level >= 3 ? "ok" : "sting"));
+    var time = calc.level <= 2 ? "2h" : calc.level === 3 ? "3h" : "any";
+    var who = calc.level >= 3 ? "solo" : "parents";
+    return { knee: knee, time: time, who: who };
+  }
+  var MLABEL = { knee: { ok: "무릎 괜찮음", sting: "살짝 시큰", protect: "보호 필요" }, time: { "2h": "2시간 이내", "3h": "3시간 이내", any: "시간 무관" }, who: { solo: "혼자·숙련", parents: "부모님·초보" } };
+  function matchDefaultsText(calc) {
+    var d = matchDefaults(calc);
+    return d ? "무릎 " + MLABEL.knee[d.knee] + " · " + MLABEL.time[d.time] + " · " + MLABEL.who[d.who] : "";
+  }
+
+  function wxExcludes(c, on) { return !!on && (c.wx === "wet_now" || c.wx === "wet_recent"); }
+  function levelRecs(calc, wxOn) {
+    var cap = calc ? calc.capLevel : 1;
+    var visited = readProfile().visited;
+    var out = courses.filter(function (c) { return !visited[c.slug] && courseTier(c.down) <= cap && !wxExcludes(c, wxOn); });
+    out.sort(function (a, b) { return (b.rev - a.rev) || (b.down - a.down); });
+    return out;
+  }
+
+  function cardSpark(c) {
+    var pts = c.profile || [];
+    if (!pts.length) return "";
+    var W = 68, H = 34, pad = { l: 3, r: 3, t: 4, b: 4 };
+    var eles = pts.map(function (p) { return p[1]; });
+    var minE = Math.min.apply(null, eles), maxE = Math.max.apply(null, eles);
+    var span = Math.max(maxE - minE, 10), maxKm = Math.max(c.dist, 0.01);
+    var X = function (km) { return pad.l + (km / maxKm) * (W - pad.l - pad.r); };
+    var Y = function (e) { return pad.t + ((maxE - e) / span) * (H - pad.t - pad.b); };
+    var d = pts.map(function (p, i) { return (i === 0 ? "M" : "L") + X(p[0]).toFixed(1) + "," + Y(p[1]).toFixed(1); }).join(" ");
+    var hot = Number(c.down) >= 12, col = hot ? "#DC4A2D" : "#15803D";
+    var last = pts[pts.length - 1];
+    return '<svg class="spark' + (hot ? " is-hot" : "") + '" viewBox="0 0 ' + W + " " + H + '" width="' + W + '" height="' + H + '" aria-hidden="true"><path d="' + d + '" fill="none" stroke="' + col + '" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"/><circle cx="' + X(last[0]).toFixed(1) + '" cy="' + Y(last[1]).toFixed(1) + '" r="2.4" fill="' + col + '"/></svg>';
+  }
+
   /* ---------------------------------------------------------- toast */
   var toastTimer = null;
   function toast(msg) {
@@ -148,6 +263,10 @@
   })();
 
   /* ------------------------------------------------- home/courses filters */
+  function wxToggleOn() {
+    var b = document.getElementById("wx-toggle");
+    return b ? b.getAttribute("aria-pressed") === "true" : true;
+  }
   (function initFilters() {
     var grid = document.getElementById("course-grid");
     var chips = document.querySelectorAll(".chip-row .chip");
@@ -155,9 +274,9 @@
     var cards = Array.prototype.slice.call(grid.querySelectorAll(".ccard"));
     var initial = cards.slice();
     var status = document.getElementById("filter-status");
-    var counts = { all: initial.length, safe: 0, care: 0, hard: 0 };
-    initial.forEach(function (c) { counts[c.getAttribute("data-cat")] = (counts[c.getAttribute("data-cat")] || 0) + 1; });
+    var currentMode = "all";
     function apply(mode) {
+      currentMode = mode;
       chips.forEach(function (c) {
         var on = c.getAttribute("data-filter") === mode;
         c.classList.toggle("is-active", on);
@@ -168,12 +287,15 @@
       list.forEach(function (c) { grid.appendChild(c); });
       if (status) {
         var label = { all: "전체 코스", safe: "무릎 안전 (최대 내리막 12% 미만)", care: "주의 필요 (12~25%)", hard: "도전 코스 (25% 이상)" }[mode] || "";
-        status.textContent = list.length + "개 코스 · " + label;
+        var on = wxToggleOn();
+        var removed = on ? list.filter(function (c) { return c.classList.contains("is-wx-out"); }).length : 0;
+        status.textContent = (list.length - removed) + "개 코스 표시" + (removed ? " · 날씨 제외 " + removed : "") + " · " + label;
       }
     }
     chips.forEach(function (c) {
       c.addEventListener("click", function () { apply(c.getAttribute("data-filter")); });
     });
+    window.__slopeApplyFilter = function () { apply(currentMode); };
   })();
 
   /* ------------------------------------------------------ profile scrubber */
@@ -378,6 +500,10 @@
   })();
 
   /* --------------------------------------------------- match page (client) */
+  function wxExcludedNow() {
+    var b = document.getElementById("match-wx-toggle");
+    return b ? b.getAttribute("aria-pressed") === "true" : true;
+  }
   (function initMatch() {
     var root = document.getElementById("match-results");
     if (!root) return;
@@ -391,11 +517,37 @@
       }
     });
     var RULES = { kneeLimit: { ok: 25, sting: 15, protect: 8 }, timeLimit: { "2h": 120, "3h": 180, any: 99999 } };
+    function applySeg(name, val) {
+      document.querySelectorAll("[data-match-" + name + "]").forEach(function (b) {
+        var on = b.getAttribute("data-match-" + name) === val;
+        b.classList.toggle("is-active", on);
+        b.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+      state[name] = val;
+    }
+    // 내 레벨이 있으면 기본 조건 자동 반영 (URL에 조건이 직접 있으면 그걸 우선)
+    (function applyLevelDefaults() {
+      if (/[?&](knee|time|who)=/.test(location.search)) return;
+      if (!hasVisited()) return;
+      var lc = currentCalc();
+      var d = matchDefaults(lc);
+      if (!d) return;
+      applySeg("knee", d.knee); applySeg("time", d.time); applySeg("who", d.who);
+      var note = document.getElementById("match-level-note");
+      if (note) {
+        note.hidden = false;
+        note.textContent = "내 레벨 Lv." + lc.level + " " + lc.name + " 기준 추천 · " + matchDefaultsText(lc) + " (조건은 바꿀 수 있어요)";
+      }
+    })();
+    function isWet(c) {
+      return wxExcludedNow() && (c.wx === "wet_now" || c.wx === "wet_recent");
+    }
     function classify() {
       var downLimit = RULES.kneeLimit[state.knee];
       var rtLimit = RULES.timeLimit[state.time];
-      var good = [], avoid = [];
+      var good = [], avoid = [], wet = [];
       courses.forEach(function (c) {
+        if (isWet(c)) { wet.push(c); return; }
         var down = Number(c.down) || 0;
         var ok = down <= downLimit && c.rt <= rtLimit;
         if (ok && state.who === "parents") ok = down <= 15 && c.rt <= 180 && c.gain <= 800;
@@ -409,7 +561,8 @@
       });
       good.sort(function (a, b) { return a.down - b.down || a.rt - b.rt; });
       avoid.sort(function (a, b) { return b.c.down - a.c.down; });
-      return { good: good, avoid: avoid };
+      wet.sort(function (a, b) { return (a.wx === b.wx ? (b.wx48 || 0) - (a.wx48 || 0) : (a.wx === "wet_now" ? -1 : 1)); });
+      return { good: good, avoid: avoid, wet: wet };
     }
     function sparkSvg(c) {
       var pts = c.profile || [];
@@ -431,16 +584,24 @@
       var ico = good ? '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M4 12.5 L9.5 18 L20 6.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>' : '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M12 3.5 L22 20.5 H2 Z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>';
       return '<article class="mcard ' + (good ? "is-good" : "is-bad") + '" data-slug="' + esc(c.slug) + '"><div class="mcard-top"><h4><a href="/course/' + encodeURIComponent(c.slug) + '">' + esc(c.short) + '</a></h4><span class="mcard-spark">' + sparkSvg(c) + '</span></div><p class="mcard-line"><span class="' + (good ? "is-safe" : "is-hot") + '">' + (down < 0.05 ? '0.0' : '−' + fx(down)) + '%</span><span class="mcard-dot">·</span><span>무릎 하중</span><span class="ratio-badge' + (good ? "" : " is-bad") + '">' + fx(c.ratio) + '배</span></p><p class="mcard-note">' + ico + (good ? " 안전한 경사도" : " 가파른 내리막 주의") + '<span class="mcard-eta">' + etaText(c.rt) + " · " + fx(c.dist) + 'km</span></p><span class="mcard-bar' + (good ? "" : " is-bad") + '"><i style="width:' + bar.toFixed(0) + '%"></i></span><p class="mcard-foot">' + (good ? "무릎 무리 없음" : esc(reason || "무릎 하중 높음")) + ' · <a href="/course/' + encodeURIComponent(c.slug) + '">자세히</a></p></article>';
     }
+    function wetCardHtml(c) {
+      return '<article class="mcard is-wx" data-slug="' + esc(c.slug) + '"><div class="mcard-top"><h4><a href="/course/' + encodeURIComponent(c.slug) + '">' + esc(c.short) + '</a></h4><span class="mcard-wx-state">' + esc(c.wxShort) + '</span></div><p class="mcard-line"><span class="is-hot">' + ((Number(c.down) || 0) < 0.05 ? '0.0' : '−' + fx(c.down)) + '%</span><span class="mcard-dot">·</span><span>무릎 하중 ' + fx(c.ratio) + '배</span></p><p class="mcard-wx-reason">' + esc(c.wxLabel) + '<span class="mcard-eta">' + esc(c.wxReason || c.wxShort) + '</span></p></article>';
+    }
     function render() {
       var res = classify();
       var sum = document.getElementById("match-summary");
-      if (sum) sum.textContent = "조건에 맞는 코스 " + res.good.length + "곳 · 피하는 게 좋아요 " + res.avoid.length + "곳";
+      if (sum) sum.textContent = "조건에 맞는 코스 " + res.good.length + "곳 · 피하는 게 좋아요 " + res.avoid.length + "곳" + (res.wet.length ? " · 날씨 제외 " + res.wet.length + "곳" : "");
       var goodEl = document.getElementById("match-good-list");
       var badEl = document.getElementById("match-bad-list");
+      var wetEl = document.getElementById("match-wx-list");
+      var wetWrap = document.getElementById("match-wx-out");
       if (goodEl) goodEl.innerHTML = res.good.slice(0, 12).map(function (c) { return cardHtml(c, true, ""); }).join("") || '<p class="muted small">조건을 조금 넓혀 보세요.</p>';
       if (badEl) badEl.innerHTML = res.avoid.slice(0, 6).map(function (x) { return cardHtml(x.c, false, x.reason); }).join("");
+      if (wetEl) wetEl.innerHTML = res.wet.map(wetCardHtml).join("") || '<p class="muted small">지금은 비·젖은 길로 제외된 산이 없어요.</p>';
+      if (wetWrap) wetWrap.hidden = !wxExcludedNow();
       var goodCat = root.querySelector(".match-cat.is-good b"); if (goodCat) goodCat.textContent = res.good.length;
       var badCat = root.querySelector(".match-cat.is-bad b"); if (badCat) badCat.textContent = res.avoid.length;
+      var wetCat = document.getElementById("match-wx-count"); if (wetCat) wetCat.textContent = res.wet.length;
     }
     document.querySelectorAll(".seg-btn").forEach(function (b) {
       b.addEventListener("click", function () {
@@ -451,12 +612,23 @@
         render();
       });
     });
+    var wxBtn = document.getElementById("match-wx-toggle");
+    if (wxBtn) wxBtn.addEventListener("click", function () {
+      var on = wxBtn.getAttribute("aria-pressed") !== "true";
+      wxBtn.setAttribute("aria-pressed", on ? "true" : "false");
+      wxBtn.classList.toggle("is-on", on);
+      var note = document.getElementById("match-wx-note");
+      if (note && DATA.meta && DATA.meta.weather) note.textContent = DATA.meta.weather.summary + (on ? "" : " · 제외를 꺼 두었어요");
+      render();
+    });
     var go = document.getElementById("match-go");
     if (go) go.addEventListener("click", function () {
       render();
       if (window.matchMedia("(max-width: 760px)").matches) root.scrollIntoView({ behavior: "smooth", block: "start" });
       toast("코스를 다시 골랐어요");
     });
+    // initial render uses the SSR DOM; only re-render when level defaults changed the conditions
+    render();
   })();
 
   /* ------------------------------------------------- compare page (live) */
@@ -596,6 +768,298 @@
     }
   });
   if (document.body.classList.contains("page-saved")) renderSavedPage();
+
+
+  /* ------------------------------------------------- v1.2.0 UI: level + weather */
+  function decorateCards(calc) {
+    var has = hasVisited();
+    document.querySelectorAll(".ccard").forEach(function (card) {
+      var tags = card.querySelector(".ccard-tags");
+      if (!tags) return;
+      var old = tags.querySelectorAll(".ccard-lv, .ccard-lv-sep");
+      old.forEach(function (n) { n.parentNode.removeChild(n); });
+      if (!has) return;
+      var c = bySlug[card.getAttribute("data-slug")];
+      if (!c) return;
+      var st = courseStatusOf(c, calc);
+      var sep = document.createElement("span"); sep.className = "ccard-sep ccard-lv-sep"; sep.textContent = "·";
+      var el = document.createElement("span"); el.className = "ccard-lv lv-" + st.key; el.textContent = st.label;
+      tags.appendChild(sep); tags.appendChild(el);
+    });
+  }
+
+  function recCardHtml(c, calc) {
+    var cat = classOf(Number(c.down) || 0);
+    var catLabel = cat === "safe" ? "무릎 안전" : cat === "care" ? "주의 필요" : "도전 코스";
+    var st = courseStatusOf(c, calc);
+    var down = Number(c.down) || 0;
+    return '<article class="ccard" data-slug="' + esc(c.slug) + '">' +
+      '<div class="ccard-top"><h3 class="ccard-title"><a href="/course/' + encodeURIComponent(c.slug) + '">' + esc(c.name) + '</a></h3><span class="ccard-spark">' + cardSpark(c) + '</span></div>' +
+      '<div class="ccard-tags"><span class="tag tag-' + cat + '"><i aria-hidden="true"></i>' + catLabel + '</span><span class="ccard-sep">·</span><span class="ccard-sub">하산 ' + fx(c.dist) + 'km · ' + esc(c.region) + '</span><span class="ccard-sep">·</span><span class="ccard-wx wx-' + esc(c.wx || "unknown") + '"><i aria-hidden="true"></i>' + esc(c.wxShort || "날씨 확인 중") + '</span><span class="ccard-sep">·</span><span class="ccard-lv lv-' + st.key + '">' + st.label + '</span></div>' +
+      '<dl class="ccard-metrics"><div><dt>평균 경사도</dt><dd>' + fx(c.avg) + '%</dd></div><div><dt>최대 경사</dt><dd class="' + (down >= 12 ? "is-hot" : "is-safe") + '">' + (down < 0.05 ? "0.0" : fx(down)) + '%</dd></div><div class="ccard-ratio"><dt>무릎 하중</dt><dd>' + fx(c.ratio) + '배</dd></div></dl>' +
+      '<div class="ccard-foot"><span class="ccard-rank">GenRank ' + c.rank + '위</span></div></article>';
+  }
+
+  function updateHomeLevel() {
+    var card = document.getElementById("level-card");
+    if (!card) return;
+    if (card.__empty == null) card.__empty = card.innerHTML;
+    var calc = currentCalc();
+    var sec = document.getElementById("level-rec-section");
+    if (!hasVisited()) {
+      if (sec) sec.hidden = true;
+      card.setAttribute("data-state", "empty");
+      card.innerHTML = card.__empty;
+      return;
+    }
+    var info = levelInfo(calc.level);
+    var capNote = calc.kneeCapped ? '<p class="level-card-cap">무릎 시큰 반응이 많아 권장 난이도 상한을 Lv.' + calc.capLevel + '로 한 단계 낮췄어요.</p>' : '';
+    card.setAttribute("data-state", "set");
+    card.innerHTML = '<div class="level-card-main"><p class="level-k">내 산행 레벨</p>' +
+      '<div class="level-card-row"><span class="level-card-n">Lv.' + calc.level + '</span><span class="level-card-name">' + esc(info.name) + '</span></div>' +
+      '<p class="level-card-sub">다녀온 코스 ' + calc.visitedCount + '곳 · 최대 내리막 ' + fx(calc.maxDown) + '% · 무릎 하중 ' + fx(calc.maxRatio) + '배</p>' + capNote + '</div>' +
+      '<a class="btn btn-outline" href="/level">레벨 변경</a>';
+    var on = wxToggleOn();
+    var rec = levelRecs(calc, on);
+    var grid = document.getElementById("level-rec-grid");
+    var title = document.getElementById("level-rec-title");
+    var note = document.getElementById("level-rec-note");
+    if (title) title.textContent = "내 레벨 Lv." + calc.level + " " + info.name + "에 딱 맞는 산";
+    if (grid) grid.innerHTML = rec.slice(0, 6).map(function (c) { return recCardHtml(c, calc); }).join("");
+    if (note) note.textContent = rec.length
+      ? "다녀온 코스 " + calc.visitedCount + "곳은 빼고, 내 레벨 상한(Lv." + calc.capLevel + ") 안의 코스 " + rec.length + "곳 중 반전 지수 상위 6곳이에요." + (on ? " 비·최근 비로 젖은 산은 제외했어요." : "")
+      : "지금은 내 레벨 상한(Lv." + calc.capLevel + ") 안에 표시할 코스가 없어요. 날씨 제외를 끄거나 레벨을 조정해 보세요.";
+    if (sec) sec.hidden = false;
+  }
+
+  function setText(id, txt) { var el = document.getElementById(id); if (el) el.textContent = txt; }
+
+  function renderLevelPage() {
+    if (!document.getElementById("level-result")) return;
+    var p = readProfile();
+    var calc = currentCalc();
+    var info = levelInfo(calc.level);
+    setText("level-n", "Lv." + calc.level);
+    setText("level-name", info.name);
+    setText("level-summary", calc.visitedCount
+      ? "다녀온 코스 " + calc.visitedCount + "곳의 실측 최대 내리막과 무릎 반응으로 정해졌어요."
+      : "아직 다녀온 산을 고르지 않았어요. 오른쪽에서 다녀온 산을 골라 보세요.");
+    setText("lm-count", calc.visitedCount + "곳");
+    setText("lm-down", calc.visitedCount ? "−" + fx(calc.maxDown) + "%" : "–");
+    setText("lm-ratio", calc.visitedCount ? fx(calc.maxRatio) + "배" : "–");
+    setText("lm-feel", calc.visitedCount ? (calc.stingCount ? "무릎 시큰 " + calc.stingCount + "곳" : "무릎 시큰 없음") : "–");
+    var nextEl = document.getElementById("level-next");
+    if (nextEl) {
+      if (calc.next) nextEl.textContent = "다음 레벨 Lv." + calc.next.level + " " + calc.next.name + "까지: " + calc.next.hint;
+      else nextEl.textContent = "최고 레벨 달성 — Lv.5 급경사 마스터";
+      nextEl.classList.toggle("is-max", !calc.next);
+    }
+    var capEl = document.getElementById("level-cap");
+    if (capEl) {
+      capEl.hidden = !calc.kneeCapped;
+      if (calc.kneeCapped) capEl.textContent = "무릎 시큰 반응이 " + Math.round(calc.stingRatio * 100) + "%라 권장 난이도 상한을 Lv." + calc.capLevel + "(으)로 한 단계 낮췄어요.";
+    }
+    var lb = document.getElementById("level-wx-toggle");
+    var on = lb ? lb.getAttribute("aria-pressed") === "true" : true;
+    var title = document.getElementById("level-rec-title");
+    var countEl = document.getElementById("level-rec-count");
+    var note = document.getElementById("level-rec-note");
+    var grid = document.getElementById("level-rec-grid");
+    if (!calc.visitedCount) {
+      if (title) title.textContent = "내 레벨에 딱 맞는 산";
+      if (countEl) countEl.textContent = "";
+      if (note) note.textContent = "다녀온 산을 고르면 내 레벨에 맞는 산을 여기에 모아 드려요.";
+      if (grid) grid.innerHTML = "";
+      return;
+    }
+    var rec = levelRecs(calc, on);
+    if (title) title.textContent = "내 레벨 Lv." + calc.level + " " + info.name + "에 딱 맞는 산";
+    if (countEl) countEl.textContent = rec.length ? rec.length + "곳" : "";
+    if (grid) grid.innerHTML = rec.slice(0, 6).map(function (c) { return recCardHtml(c, calc); }).join("");
+    if (note) note.textContent = rec.length
+      ? "다녀온 코스 " + calc.visitedCount + "곳은 빼고, 권장 난이도 상한(Lv." + calc.capLevel + ") 안의 코스 중 반전 지수 상위 6곳이에요." + (on ? " 비·최근 비로 젖은 산은 제외했어요." : "")
+      : "지금은 권장 난이도 상한(Lv." + calc.capLevel + ") 안에 표시할 코스가 없어요.";
+  }
+
+  function syncLevelItems() {
+    var p = readProfile();
+    document.querySelectorAll("#lv-list .lv-item").forEach(function (it) {
+      var slug = it.getAttribute("data-slug");
+      var v = p.visited[slug];
+      it.classList.toggle("is-selected", !!v);
+      var ref = it.querySelector(".lv-ref");
+      if (ref) ref.setAttribute("aria-pressed", v ? "true" : "false");
+      var feel = it.querySelector(".lv-feel");
+      if (feel) feel.hidden = !v;
+      if (v) {
+        it.querySelectorAll(".lv-feel-btn").forEach(function (fb) {
+          var on = fb.getAttribute("data-feel") === v.feel;
+          fb.classList.toggle("is-active", on);
+          fb.setAttribute("aria-pressed", on ? "true" : "false");
+        });
+      }
+    });
+  }
+
+  function onWxChange() {
+    var hb = document.getElementById("wx-toggle");
+    if (hb) {
+      var on = hb.getAttribute("aria-pressed") === "true";
+      hb.classList.toggle("is-on", on);
+      var sec = document.getElementById("courses");
+      if (sec) sec.classList.toggle("wx-off", !on);
+      var note = document.getElementById("wx-note");
+      if (note) note.textContent = ((DATA.meta.weather && DATA.meta.weather.summary) || "") + (on ? "" : " · 제외를 꺼 두었어요");
+      if (window.__slopeApplyFilter) window.__slopeApplyFilter();
+      updateHomeLevel();
+    }
+    var lb = document.getElementById("level-wx-toggle");
+    if (lb) {
+      var lon = lb.getAttribute("aria-pressed") === "true";
+      lb.classList.toggle("is-on", lon);
+      var ex = document.getElementById("wx-excluded-level");
+      if (ex) ex.hidden = !lon;
+      var lnote = document.getElementById("level-wx-note");
+      if (lnote) lnote.textContent = ((DATA.meta.weather && DATA.meta.weather.summary) || "") + (lon ? "" : " · 제외를 꺼 두었어요");
+      renderLevelPage();
+    }
+  }
+
+  (function initHomeV12() {
+    if (!document.body.classList.contains("page-home")) return;
+    var btn = document.getElementById("wx-toggle");
+    if (btn) btn.addEventListener("click", function () {
+      var on = btn.getAttribute("aria-pressed") !== "true";
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+      onWxChange();
+    });
+    decorateCards(currentCalc());
+    updateHomeLevel();
+  })();
+
+  (function initCoursesV12() {
+    if (!document.body.classList.contains("page-courses")) return;
+    decorateCards(currentCalc());
+  })();
+
+  (function initLevelPage() {
+    if (!document.body.classList.contains("page-level")) return;
+    var lvState = { region: "all", diff: "all", q: "" };
+    function applyLvFilter() {
+      var items = document.querySelectorAll("#lv-list .lv-item");
+      var visible = 0;
+      items.forEach(function (it) {
+        var okR = lvState.region === "all" || it.getAttribute("data-region") === lvState.region;
+        var okD = lvState.diff === "all" || it.getAttribute("data-cat") === lvState.diff;
+        var okQ = !lvState.q || (it.getAttribute("data-hay") || "").indexOf(lvState.q) >= 0;
+        var show = okR && okD && okQ;
+        it.classList.toggle("is-hidden", !show);
+        if (show) visible++;
+      });
+      var empty = document.getElementById("lv-empty");
+      if (empty) empty.hidden = visible > 0;
+    }
+    var list = document.getElementById("lv-list");
+    if (list) list.addEventListener("click", function (ev) {
+      var fb = ev.target.closest && ev.target.closest(".lv-feel-btn");
+      if (fb) {
+        ev.preventDefault();
+        var feelWrap = fb.closest(".lv-feel");
+        var slug = feelWrap && feelWrap.getAttribute("data-slug");
+        if (!slug) return;
+        var p = readProfile();
+        if (p.visited[slug]) { p.visited[slug].feel = fb.getAttribute("data-feel"); writeProfile(p); }
+        syncLevelItems(); renderLevelPage();
+        toast("무릎 반응을 기록했어요");
+        return;
+      }
+      var ref = ev.target.closest && ev.target.closest(".lv-ref");
+      if (ref) {
+        ev.preventDefault();
+        var s = ref.getAttribute("data-slug");
+        var pr = readProfile();
+        if (pr.visited[s]) { delete pr.visited[s]; writeProfile(pr); toast("다녀온 기록에서 뺐어요"); }
+        else { pr.visited[s] = { feel: "normal" }; writeProfile(pr); var cc = currentCalc(); toast("다녀온 산으로 기록 · 내 레벨 Lv." + cc.level + " " + cc.name); }
+        syncLevelItems(); renderLevelPage();
+      }
+    });
+    document.querySelectorAll("#level-region-chips .chip").forEach(function (chip) {
+      chip.addEventListener("click", function () {
+        lvState.region = chip.getAttribute("data-lv-region");
+        chip.parentElement.querySelectorAll(".chip").forEach(function (x) { var on = x === chip; x.classList.toggle("is-active", on); x.setAttribute("aria-pressed", on ? "true" : "false"); });
+        applyLvFilter();
+      });
+    });
+    document.querySelectorAll("#level-diff-chips .chip").forEach(function (chip) {
+      chip.addEventListener("click", function () {
+        lvState.diff = chip.getAttribute("data-lv-diff");
+        chip.parentElement.querySelectorAll(".chip").forEach(function (x) { var on = x === chip; x.classList.toggle("is-active", on); x.setAttribute("aria-pressed", on ? "true" : "false"); });
+        applyLvFilter();
+      });
+    });
+    var search = document.getElementById("level-search");
+    if (search) search.addEventListener("input", function () {
+      lvState.q = search.value.trim().toLowerCase(); applyLvFilter();
+    });
+    var reset = document.getElementById("level-reset");
+    var resetTimer = null;
+    if (reset) reset.addEventListener("click", function () {
+      if (!reset.classList.contains("is-armed")) {
+        reset.classList.add("is-armed");
+        reset.textContent = "한 번 더 누르면 지워져요";
+        var rn = document.getElementById("level-reset-note"); if (rn) rn.hidden = false;
+        clearTimeout(resetTimer);
+        resetTimer = setTimeout(function () {
+          reset.classList.remove("is-armed"); reset.textContent = "기록 초기화";
+          var n = document.getElementById("level-reset-note"); if (n) n.hidden = true;
+        }, 4000);
+        return;
+      }
+      clearTimeout(resetTimer);
+      writeProfile({ visited: {} });
+      reset.classList.remove("is-armed"); reset.textContent = "기록 초기화";
+      var n2 = document.getElementById("level-reset-note"); if (n2) n2.hidden = true;
+      syncLevelItems(); renderLevelPage();
+      toast("다녀온 기록을 지웠어요");
+    });
+    var lbtn = document.getElementById("level-wx-toggle");
+    if (lbtn) lbtn.addEventListener("click", function () {
+      var on = lbtn.getAttribute("aria-pressed") !== "true";
+      lbtn.setAttribute("aria-pressed", on ? "true" : "false");
+      onWxChange();
+    });
+    syncLevelItems(); applyLvFilter(); renderLevelPage();
+  })();
+
+  (function initCourseVisit() {
+    var row = document.getElementById("visit-row");
+    var btn = document.getElementById("visit-toggle");
+    if (!row || !btn) return;
+    var slug = row.getAttribute("data-slug");
+    var stateEl = document.getElementById("visit-state");
+    function paint() {
+      var v = readProfile().visited[slug];
+      var calc = currentCalc();
+      btn.classList.toggle("is-on", !!v);
+      btn.setAttribute("aria-pressed", v ? "true" : "false");
+      btn.textContent = v ? "다녀옴" : "다녀왔어요";
+      if (!stateEl) return;
+      if (v) {
+        stateEl.classList.add("is-on");
+        stateEl.textContent = "내 레벨 Lv." + calc.level + " " + levelInfo(calc.level).name + "에 반영됨 · 무릎 반응은 내 레벨에서 바꿀 수 있어요";
+      } else if (hasVisited()) {
+        stateEl.classList.remove("is-on");
+        stateEl.textContent = "내 레벨 Lv." + calc.level + " 기준 " + courseStatusOf(bySlug[slug], calc).label;
+      } else { stateEl.classList.remove("is-on"); stateEl.textContent = ""; }
+    }
+    btn.addEventListener("click", function () {
+      var p = readProfile();
+      if (p.visited[slug]) { delete p.visited[slug]; writeProfile(p); toast("다녀온 기록에서 뺐어요"); }
+      else { p.visited[slug] = { feel: "normal" }; writeProfile(p); toast("다녀온 산으로 기록했어요 · 내 레벨 Lv." + currentCalc().level); }
+      paint();
+    });
+    paint();
+  })();
 
   refreshButtons();
 })();

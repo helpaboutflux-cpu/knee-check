@@ -1,15 +1,16 @@
-// Slope (슬로프) v1.1.0 — Cloudflare Worker: SSR pages + JSON API + GenRank API v2 freshness & weekly Cron.
+// Slope (슬로프) v1.2.0 — Cloudflare Worker: SSR pages + JSON API + GenRank API v2 freshness + Open-Meteo weather + weekly Cron.
 // Worker: knee-check · https://knee-check.helpaboutflux.workers.dev
 import snapshot from "./snapshot.json" with { type: "json" };
 import { checkFreshness, fetchRunsLive, fetchLiveRankings, runScheduledCheck, getCronStatus } from "./lib/genrank.js";
 import {
   VERSION, APP_NAME, renderHome, renderCourses, renderCourse, renderCompare, renderMethodology,
-  renderSaved, renderNotFound, renderRobots, renderSitemap, renderMatch, renderExperience, courseUrl,
+  renderSaved, renderNotFound, renderRobots, renderSitemap, renderMatch, renderExperience, renderLevel, courseUrl,
 } from "./lib/render.js";
+import { getWeather, WEATHER_RULES } from "./lib/weather.js";
 
 const HTML_HEADERS = {
   "Content-Type": "text/html; charset=utf-8",
-  "Cache-Control": "public, max-age=0, s-maxage=300, stale-while-revalidate=86400",
+  "Cache-Control": "public, max-age=0, s-maxage=60, stale-while-revalidate=120",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "strict-origin-when-cross-origin",
   "X-Frame-Options": "SAMEORIGIN",
@@ -92,6 +93,25 @@ export default {
         const live = await fetchLiveRankings(env, 5);
         return json({ ...live, snapshot_week_start: snapshot.meta.week_start, snapshot_week_label: snapshot.meta.week_label, checked_at: new Date().toISOString() });
       }
+      if (path === "/api/weather") {
+        const weather = await getWeather(env, ctx, snapshot);
+        const only = url.searchParams.get("c");
+        let bySlug = weather.bySlug || {};
+        if (only) {
+          const wanted = new Set(only.split(",").map((x) => x.trim()).filter(Boolean));
+          bySlug = Object.fromEntries(Object.entries(bySlug).filter(([k]) => wanted.has(k)));
+        }
+        const values = Object.values(bySlug);
+        return json({
+          ok: true, app: "slope", version: VERSION, source: "open-meteo",
+          available: !!weather.available, weather_source: weather.source || (weather.available ? "open-meteo" : "unavailable"),
+          fetched_at: weather.fetched_at || null, at_label: weather.at_label || null,
+          rules: WEATHER_RULES, count: values.length,
+          excluded_count: values.filter((w) => w.excluded).length,
+          excluded: Object.entries(bySlug).filter(([, w]) => w.excluded).map(([k]) => k),
+          courses: bySlug, checked_at: new Date().toISOString(),
+        });
+      }
       if (path === "/api/courses") {
         return json({ week_label: snapshot.meta.week_label, count: snapshot.courses.length, courses: snapshot.courses.map(slimCourse) });
       }
@@ -115,14 +135,19 @@ export default {
     let fresh = null;
     try { fresh = await checkFreshness(env, snapshot.meta, ctx); } catch { fresh = null; }
 
-    if (path === "/") return html(renderHome(snapshot, fresh, base));
+    // Weather safety map (Open-Meteo, cached 30 min at the edge). Unavailable → nothing excluded.
+    let weather = null;
+    try { weather = await getWeather(env, ctx, snapshot); } catch { weather = null; }
+
+    if (path === "/") return html(renderHome(snapshot, fresh, base, weather));
+    if (path === "/level") return html(renderLevel(snapshot, fresh, base, weather));
     if (path === "/courses") {
       const q = url.searchParams.get("q") || "";
-      return html(renderCourses(snapshot, fresh, base, q));
+      return html(renderCourses(snapshot, fresh, base, q, weather));
     }
     if (path === "/match") {
       const q = { knee: url.searchParams.get("knee"), time: url.searchParams.get("time"), who: url.searchParams.get("who") };
-      return html(renderMatch(snapshot, fresh, base, q));
+      return html(renderMatch(snapshot, fresh, base, q, weather));
     }
     if (path === "/experience") {
       return html(renderExperience(snapshot, fresh, base, url.searchParams.get("c") || ""));
@@ -137,7 +162,7 @@ export default {
     if (cm) {
       const c = bySlug(decodeURIComponent(cm[1]));
       if (!c) return html(renderNotFound(snapshot, fresh, base), 404);
-      return html(renderCourse(snapshot, c, fresh, base, snapshot.courses));
+      return html(renderCourse(snapshot, c, fresh, base, snapshot.courses, weather));
     }
 
     // Anything else: let static assets answer when present (e.g. /og/*.png, /assets/*.webp), else 404 page

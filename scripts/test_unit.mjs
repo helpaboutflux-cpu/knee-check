@@ -1,4 +1,4 @@
-// Unit + SSR tests for Slope (슬로프) v1.1.0 — run: node scripts/test_unit.mjs
+// Unit + SSR tests for Slope (슬로프) v1.2.0 — run: node scripts/test_unit.mjs
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -8,6 +8,8 @@ const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const snap = JSON.parse(fs.readFileSync(path.join(ROOT, "src/snapshot.json"), "utf8"));
 const render = await import(path.join(ROOT, "src/lib/render.js"));
 const genrank = await import(path.join(ROOT, "src/lib/genrank.js"));
+const levelLib = await import(path.join(ROOT, "src/lib/level.js"));
+const weatherLib = await import(path.join(ROOT, "src/lib/weather.js"));
 const worker = (await import(path.join(ROOT, "src/worker.js"))).default;
 
 let passed = 0;
@@ -21,7 +23,7 @@ const BASE = "https://knee-check.helpaboutflux.workers.dev";
 const FRESH = { configured: true, ok: true, latest_week_start: "2026-12-27", latest_week_label: "2026-53 주", snapshot_week_start: "2026-12-27", snapshot_week_label: "2026-53 주", up_to_date: true, source: "live" };
 const EMOJI = /[\u{1F000}-\u{1FAFF}\u2600-\u27BF\uFE0F]/u;
 const pages = () => {
-  const all = [render.renderHome(snap, FRESH, BASE), render.renderCourses(snap, FRESH, BASE), render.renderMethodology(snap, FRESH, BASE), render.renderSaved(snap, FRESH, BASE), render.renderCompare(snap, FRESH, BASE, ["inwangsan", "achasan"]), render.renderMatch(snap, FRESH, BASE, {}), render.renderExperience(snap, FRESH, BASE, "inwangsan"), render.renderNotFound(snap, FRESH, BASE), render.renderSitemap(snap, BASE)];
+  const all = [render.renderHome(snap, FRESH, BASE), render.renderLevel(snap, FRESH, BASE), render.renderCourses(snap, FRESH, BASE), render.renderMethodology(snap, FRESH, BASE), render.renderSaved(snap, FRESH, BASE), render.renderCompare(snap, FRESH, BASE, ["inwangsan", "achasan"]), render.renderMatch(snap, FRESH, BASE, {}), render.renderExperience(snap, FRESH, BASE, "inwangsan"), render.renderNotFound(snap, FRESH, BASE), render.renderSitemap(snap, BASE)];
   for (const c of snap.courses) all.push(render.renderCourse(snap, c, FRESH, BASE, snap.courses));
   return all;
 };
@@ -129,8 +131,8 @@ await t("render: experience page, compare page, methodology API table, sitemap",
   const m = render.renderMethodology(snap, FRESH, BASE);
   for (const s of ["/api/freshness", "/api/genrank/live", "/v2/runs?language=ko", "OpenStreetMap", "SRTM 30m", "1.2 + 0.08·d + 0.003·d²", "Cron"]) assert.ok(m.includes(s), s);
   const sm = render.renderSitemap(snap, BASE);
-  assert.equal((sm.match(/<loc>/g) || []).length, 7 + snap.courses.length);
-  assert.ok(sm.includes("/match") && sm.includes("/experience"));
+  assert.equal((sm.match(/<loc>/g) || []).length, 8 + snap.courses.length);
+  assert.ok(sm.includes("/match") && sm.includes("/experience") && sm.includes("/level"));
 });
 await t("render: no emoji and no old brand anywhere in rendered HTML", () => {
   for (const html of pages().filter((x) => !x.startsWith("<?xml"))) {
@@ -146,7 +148,7 @@ await t("render: client data JSON is safe (no raw </script) and has 52 courses",
   assert.ok(!j.includes("</script"));
   const d = JSON.parse(j);
   assert.equal(d.courses.length, 52);
-  assert.equal(d.meta.version, "1.1.0");
+  assert.equal(d.meta.version, "1.2.0");
 });
 
 // ---------------------------------------------------------------- genrank / worker
@@ -187,18 +189,180 @@ await t("genrank: fetchRunsLive / fetchLiveRankings / runScheduledCheck call the
 await t("worker: exports fetch + scheduled, routes render and key values never appear", async () => {
   assert.equal(typeof worker.fetch, "function");
   assert.equal(typeof worker.scheduled, "function");
-  const env = { SITE_BASE: BASE, GENRANK_API_KEY: "super-secret-should-not-leak", ASSETS: { fetch: async () => new Response("nf", { status: 404 }) } };
-  for (const p of ["/", "/courses", "/match", "/experience", "/methodology", "/saved", "/compare", "/course/inwangsan", "/course/jirisan", "/api/health", "/api/courses", "/robots.txt", "/sitemap.xml"]) {
+  weatherLib._resetWeatherMemory();
+  const env = { SITE_BASE: BASE, GENRANK_API_KEY: "super-secret-should-not-leak", WEATHER_DISABLED: "1", ASSETS: { fetch: async () => new Response("nf", { status: 404 }) } };
+  for (const p of ["/", "/level", "/courses", "/match", "/experience", "/methodology", "/saved", "/compare", "/course/inwangsan", "/course/jirisan", "/api/health", "/api/weather", "/api/courses", "/robots.txt", "/sitemap.xml"]) {
     const res = await worker.fetch(new Request(BASE + p), env, { waitUntil() {} });
     assert.equal(res.status, 200, p);
     const body = await res.text();
     assert.ok(!body.includes("super-secret-should-not-leak"), "secret leaked at " + p);
-    if (p.startsWith("/api/health")) { const j = JSON.parse(body); assert.equal(j.app, "slope"); assert.equal(j.version, "1.1.0"); assert.equal(j.courses, 52); assert.equal(j.api_key_configured, true); }
+    if (p.startsWith("/api/health")) { const j = JSON.parse(body); assert.equal(j.app, "slope"); assert.equal(j.version, "1.2.0"); assert.equal(j.courses, 52); assert.equal(j.api_key_configured, true); }
+    if (p.startsWith("/api/weather")) { const j = JSON.parse(body); assert.equal(j.ok, true); assert.equal(j.available, false); assert.equal(j.excluded_count, 0); }
   }
   const nf = await worker.fetch(new Request(BASE + "/course/no-such-course"), env, { waitUntil() {} });
   assert.equal(nf.status, 404);
   const post = await worker.fetch(new Request(BASE + "/", { method: "POST" }), env, { waitUntil() {} });
   assert.equal(post.status, 405);
+});
+
+// ---------------------------------------------------------------- v1.2.0: level system
+const L = (slugs, feels = {}) => Object.fromEntries(slugs.map((s) => [s, { feel: feels[s] || "normal" }]));
+const byDown = (min) => snap.courses.find((c) => c.max_down_pct >= min && c.max_down_pct < min + 6) || snap.courses.find((c) => c.max_down_pct >= min);
+await t("level: empty profile → Lv.1 산책 입문, cap 1, next hint present", () => {
+  const c = levelLib.computeLevel(snap.courses, {});
+  assert.equal(c.level, 1); assert.equal(c.name, "산책 입문"); assert.equal(c.visitedCount, 0); assert.equal(c.capLevel, 1);
+  assert.ok(c.next && c.next.level === 2 && c.next.hint.includes("12%"));
+});
+await t("level: thresholds follow measured downhill % and course count (Lv.2~Lv.5)", () => {
+  const gentle = snap.courses.filter((c) => c.max_down_pct < 12);
+  const c2 = levelLib.computeLevel(snap.courses, L([byDown(12).slug]));
+  assert.equal(c2.level, 2, "one 12%+ course → Lv.2");
+  const c2b = levelLib.computeLevel(snap.courses, L(gentle.slice(0, 2).map((c) => c.slug)));
+  assert.equal(c2b.level, 2, "two gentle courses → Lv.2");
+  const c3 = levelLib.computeLevel(snap.courses, L([byDown(20).slug]));
+  assert.equal(c3.level, 3);
+  const c4 = levelLib.computeLevel(snap.courses, L([byDown(30).slug]));
+  assert.equal(c4.level, 4);
+  const steep40 = snap.courses.filter((c) => c.max_down_pct >= 40).slice(0, 2);
+  const c5 = levelLib.computeLevel(snap.courses, L([...steep40.map((c) => c.slug), gentle[0].slug, gentle[1].slug]));
+  assert.equal(c5.level, 5, "two 40%+ courses + total 4 → Lv.5");
+  const c4count = levelLib.computeLevel(snap.courses, L(gentle.slice(0, 4).map((c) => c.slug)));
+  assert.equal(c4count.level, 3, "4 gentle courses → Lv.3 by count, not Lv.4");
+  assert.equal(c4count.next.level, 4);
+});
+await t("level: high 무릎 시큰 ratio lowers recommended difficulty cap by one step", () => {
+  const steep = byDown(30);
+  const withSting = levelLib.computeLevel(snap.courses, L([steep.slug], { [steep.slug]: "sting" }));
+  assert.equal(withSting.level, 4); assert.equal(withSting.kneeCapped, true); assert.equal(withSting.capLevel, 3);
+  const easy = levelLib.computeLevel(snap.courses, L([steep.slug], { [steep.slug]: "easy" }));
+  assert.equal(easy.kneeCapped, false); assert.equal(easy.capLevel, 4);
+});
+await t("level: course status labels — 다녀옴 / 딱 맞음 / 무릎 주의 / 아직 도전적", () => {
+  const calc = { capLevel: 2, level: 2 };
+  const gentle = snap.courses.find((c) => c.max_down_pct < 12);
+  const mid = snap.courses.find((c) => c.max_down_pct >= 20 && c.max_down_pct < 30);
+  const hard = snap.courses.find((c) => c.max_down_pct >= 40);
+  const visited = { [gentle.slug]: { feel: "normal" } };
+  assert.equal(levelLib.courseStatus(gentle, calc, visited).label, "다녀옴");
+  const safe = snap.courses.find((c) => c.max_down_pct >= 12 && c.max_down_pct < 20 && !visited[c.slug]);
+  assert.equal(levelLib.courseStatus(safe, calc, visited).label, "딱 맞음");
+  assert.equal(levelLib.courseStatus(mid, calc, visited).label, "무릎 주의");
+  assert.equal(levelLib.courseStatus(hard, calc, visited).label, "아직 도전적");
+});
+await t("level: /level SSR renders picker (52 items), rules, toggle and no fake data", () => {
+  const html = render.renderLevel(snap, FRESH, BASE);
+  assert.equal((html.match(/class="lv-item"/g) || []).length, 52);
+  for (const s of ["내 레벨", "다녀온 산 고르기", "산책 입문", "급경사 마스터", "비·젖은 길 제외", "무릎 시큰", "편했음", "기록 초기화", "내 레벨에 딱 맞는 산"]) assert.ok(html.includes(s), s);
+  assert.equal((html.match(/class="lv-feel-btn/g) || []).length, 52 * 3);
+});
+await t("nav: every page lists 내 레벨 first and 경사 체험관 LAST (desktop + mobile share the same nav)", () => {
+  for (const html of pages().filter((x) => x.includes('class="main-nav"'))) {
+    const nav = html.match(/<nav class="main-nav"[\s\S]*?<\/nav>/)[0];
+    const labels = [...nav.matchAll(/class="nav-link[^"]*"[^>]*>([^<]+?)(?: <span|<\/a>)/g)].map((m) => m[1].trim());
+    assert.deepEqual(labels, ["내 레벨", "코스 탐색", "내 무릎 맞춤", "비교", "경사 체험관"], "nav order");
+    assert.equal(labels[labels.length - 1], "경사 체험관");
+    const hrefs = [...nav.matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
+    assert.equal(hrefs[0], "/level"); assert.equal(hrefs[hrefs.length - 1], "/experience");
+  }
+});
+
+// ---------------------------------------------------------------- v1.2.0: weather rules
+await t("weather: classify rules — wet_now (current / today 1.0mm / prob 60%)", () => {
+  const now1 = weatherLib.classifyWeather({ currentMm: 0.1, code: 1, todayMm: 0, todayProb: 0, recent48: 0 });
+  assert.equal(now1.status, "wet_now"); assert.equal(now1.excluded, true);
+  const now2 = weatherLib.classifyWeather({ currentMm: 0, code: 1, todayMm: 1.0, todayProb: 0, recent48: 0 });
+  assert.equal(now2.status, "wet_now");
+  const now3 = weatherLib.classifyWeather({ currentMm: 0, code: 3, todayMm: 0.2, todayProb: 60, recent48: 0 });
+  assert.equal(now3.status, "wet_now");
+  const now4 = weatherLib.classifyWeather({ currentMm: 0, code: 71, snowfall: 0.5, todayMm: 0, todayProb: 0, recent48: 0 });
+  assert.equal(now4.status, "wet_now"); assert.equal(now4.short, "눈 예보");
+});
+await t("weather: classify rules — wet_recent at 2.0mm 48h, clear below, unknown never excluded", () => {
+  const rec = weatherLib.classifyWeather({ currentMm: 0, code: 2, todayMm: 0, todayProb: 10, recent48: 2.0 });
+  assert.equal(rec.status, "wet_recent"); assert.equal(rec.excluded, true); assert.ok(rec.short.includes("2.0mm")); assert.ok(rec.reason.includes("48시간"));
+  const clear = weatherLib.classifyWeather({ currentMm: 0, code: 2, todayMm: 0.5, todayProb: 59, recent48: 1.9 });
+  assert.equal(clear.status, "clear"); assert.equal(clear.excluded, false); assert.equal(clear.short, "건조");
+  const unk = weatherLib.unknownWeather();
+  assert.equal(unk.status, "unknown"); assert.equal(unk.excluded, false);
+});
+await t("weather: recent48FromHourly sums only the 48 hours ending at the current hour", () => {
+  const times = [], vals = [];
+  for (let d = 28; d <= 31; d++) for (let h = 0; h < 24; h++) { times.push(`2026-12-${d}T${String(h).padStart(2, "0")}:00`); vals.push(d === 28 && h < 21 ? 10 : 0); }
+  vals[48 + 10] = 1.5; // 12-30 10:00
+  assert.equal(weatherLib.recent48FromHourly(times, vals, "2026-12-30T21:15"), 1.5, "hour 22:00.. previous day excluded");
+  const vals2 = vals.slice(); vals2[48 - 3] = 2.5; // 12-29 21:00 → inside last 48h (22:00 on 28th .. 21:00 on 30th)
+  assert.equal(weatherLib.recent48FromHourly(times, vals2, "2026-12-30T21:15"), 4.0);
+});
+await t("weather: batched Open-Meteo URL carries all 52 coordinates + required params", () => {
+  const u = new URL(weatherLib.buildForecastUrl(snap.courses));
+  assert.equal(u.host, "api.open-meteo.com");
+  assert.equal(u.searchParams.get("latitude").split(",").length, 52);
+  assert.equal(u.searchParams.get("longitude").split(",").length, 52);
+  for (const k of ["current", "hourly", "daily", "timezone", "past_days", "forecast_days"]) assert.ok(u.searchParams.get(k), k);
+  assert.equal(u.searchParams.get("past_days"), "2"); assert.equal(u.searchParams.get("forecast_days"), "2");
+  assert.ok(u.searchParams.get("current").includes("precipitation") && u.searchParams.get("current").includes("weather_code"));
+  assert.ok(u.searchParams.get("daily").includes("precipitation_probability_max") && u.searchParams.get("daily").includes("temperature_2m_max"));
+});
+const mockOpenMeteo = (currentMm = 0, todayMm = 0, prob = 5, recentSum = 0) => snap.courses.map((c) => ({
+  current: { time: "2026-12-30T21:15", precipitation: currentMm, rain: currentMm, showers: 0, snowfall: 0, weather_code: currentMm > 0 ? 61 : 1, temperature_2m: 1.2 },
+  hourly: { time: Array.from({ length: 96 }, (_, i) => `2026-12-${28 + Math.floor(i / 24)}T${String(i % 24).padStart(2, "0")}:00`), precipitation: Array.from({ length: 96 }, (_, i) => (i >= 48 + 21 - 3 ? recentSum / 4 : 0)) },
+  daily: { time: ["2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31"], weather_code: [1, 1, 61, 1], precipitation_sum: [0, 0, todayMm, 0], precipitation_probability_max: [0, 0, prob, 0], temperature_2m_min: [-5, -6, -7, -8], temperature_2m_max: [2, 3, 4, 5] },
+}));
+await t("weather: getWeather parses mocked Open-Meteo response and excludes wet courses (nothing when forecast fails)", async () => {
+  weatherLib._resetWeatherMemory();
+  const orig = globalThis.fetch;
+  globalThis.fetch = async (url) => new Response(JSON.stringify(mockOpenMeteo(0, 0, 5, 3.0)), { status: 200, headers: { "Content-Type": "application/json" } });
+  try {
+    const w = await weatherLib.getWeather({}, null, snap);
+    assert.equal(w.available, true); assert.equal(w.source, "open-meteo");
+    assert.equal(w.bySlug[snap.courses[0].slug].status, "wet_recent");
+    assert.equal(w.bySlug[snap.courses[0].slug].recent48, 3);
+  } finally { globalThis.fetch = orig; }
+  weatherLib._resetWeatherMemory();
+  const orig2 = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error("network down"); };
+  try {
+    const w = await weatherLib.getWeather({}, null, snap);
+    assert.equal(w.available, false); assert.equal(Object.keys(w.bySlug).length, 0);
+    // SSR with failed weather → no course excluded, honest note shown
+    const html = render.renderHome(snap, FRESH, BASE, w);
+    assert.ok(html.includes("날씨 정보를 불러오지 못했어요"));
+    assert.equal((html.match(/class="ccard is-wx-out"/g) || []).length, 0);
+  } finally { globalThis.fetch = orig2; }
+});
+await t("SSR weather: home/match exclude wet courses, show real precipitation reason, toggle default ON", () => {
+  const bySlug = weatherLib.parseForecast(snap.courses, mockOpenMeteo(0, 2.4, 70, 6.2));
+  const w = { available: true, source: "open-meteo", fetched_at: "2026-12-30T12:15:00Z", at_label: "21:15", bySlug };
+  const home = render.renderHome(snap, FRESH, BASE, w);
+  assert.equal((home.match(/class="ccard is-wx-out"/g) || []).length, 52, "all wet → all cards excluded from default view");
+  assert.ok(home.includes("날씨·미끄럼으로 제외된 산"));
+  assert.ok(home.includes("오늘 강수 2.4mm") && home.includes("오늘 강수확률 70%"));
+  assert.ok(home.includes('id="wx-toggle" aria-pressed="true"'));
+  const m = render.renderMatch(snap, FRESH, BASE, {}, w);
+  assert.ok(m.includes("날씨·미끄럼으로 제외된 산") && m.includes('id="match-wx-toggle" aria-pressed="true"'));
+  assert.equal((m.match(/class="mcard is-wx"/g) || []).length, 52);
+  const lvl = render.renderLevel(snap, FRESH, BASE, w);
+  assert.ok(lvl.includes('id="level-wx-toggle" aria-pressed="true"') && lvl.includes("2.4mm"));
+  const detail = render.renderCourse(snap, snap.courses[0], FRESH, BASE, snap.courses, w);
+  assert.ok(detail.includes("최근 48시간 6.2mm") && detail.includes("이 코스를 다녀왔나요?"));
+});
+await t("worker /api/weather: real Open-Meteo batch call mocked → available true + excluded list", async () => {
+  weatherLib._resetWeatherMemory();
+  const orig = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url) => { calls.push(String(url)); const j = mockOpenMeteo(0, 0, 5, 0); j[0].hourly.precipitation = j[0].hourly.precipitation.map(() => 0.1); return new Response(JSON.stringify(j), { status: 200, headers: { "Content-Type": "application/json" } }); };
+  try {
+    const env = { SITE_BASE: BASE, ASSETS: { fetch: async () => new Response("nf", { status: 404 }) } };
+    const res = await worker.fetch(new Request(BASE + "/api/weather"), env, { waitUntil() {} });
+    assert.equal(res.status, 200);
+    const j = await res.json();
+    assert.equal(j.ok, true); assert.equal(j.available, true); assert.equal(j.count, 52); assert.equal(j.excluded_count, 1);
+    assert.equal(j.courses[snap.courses[0].slug].status, "wet_recent");
+    assert.ok(calls.some((u) => u.startsWith("https://api.open-meteo.com/v1/forecast?") && u.includes("latitude=")));
+    const one = await worker.fetch(new Request(BASE + "/api/weather?c=" + snap.courses[1].slug), env, { waitUntil() {} });
+    const oj = await one.json();
+    assert.equal(oj.count, 1); assert.ok(oj.courses[snap.courses[1].slug]);
+  } finally { globalThis.fetch = orig; weatherLib._resetWeatherMemory(); }
 });
 
 console.log(`\n${passed}/${passed + failures.length} passed`);

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Slope (슬로프) v1.1.0 — live QA on the deployed URL.
+"""Slope (슬로프) v1.2.0 — live QA on the deployed URL.
 
 Covers: HTTP/SSR checks for every route + all 52 course pages, secret-leak scan, emoji scan,
 Playwright desktop (1440×900) + mobile (390×844) checks: console errors, failed requests,
 horizontal overflow, broken images, filters, bookmark, share, compare, profile scrubber,
-experience simulator, weight calculator, match filter — and saves screenshots to qa-shots/slope-*.png.
+experience simulator, weight calculator, match filter, 내 레벨 flow (select → level → reload persists → home/course/match personalization),
+weather exclusion toggle — and saves screenshots to qa-shots/slope-*.png and qa-shots/slope-v12-*.png.
 
 Usage: python3 scripts/qa_live.py
 """
@@ -37,7 +38,7 @@ def check(name, ok, detail=""):
 
 
 def fetch(path, timeout=30):
-    req = urllib.request.Request(BASE + path, headers={"User-Agent": "Slope-QA/1.1", "Accept": "*/*"})
+    req = urllib.request.Request(BASE + path, headers={"User-Agent": "Slope-QA/1.2", "Accept": "*/*", "Cache-Control": "no-cache"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status, r.read().decode("utf-8", "replace"), dict(r.headers)
@@ -55,9 +56,18 @@ def main():
     check("home JSON-LD WebApplication + ItemList", '"@type":"WebApplication"' in home and '"@type":"ItemList"' in home)
     check("home meta description + canonical + og:image", 'name="description"' in home and 'rel="canonical"' in home and 'property="og:image"' in home)
     check("home no emoji", not EMOJI.search(re.sub(r"<script[\s\S]*?</script>", "", home)))
+    check("home 내 레벨 card + 비·젖은 길 제외 toggle + weather note", "level-card" in home and "다녀온 산을 고르면 내 레벨이 정해져요" in home and 'id="wx-toggle"' in home and "Open-Meteo" in home)
+    # nav order: 내 레벨 first … 경사 체험관 LAST
+    nav = re.search(r'<nav class="main-nav"[\s\S]*?</nav>', home).group(0)
+    nav_labels = [m.strip() for m in re.findall(r'class="nav-link[^"]*"[^>]*>([^<]+)', nav)]
+    check("nav order = 내 레벨 · 코스 탐색 · 내 무릎 맞춤 · 비교 · 경사 체험관 (경사 체험관 last)", nav_labels == ["내 레벨", "코스 탐색", "내 무릎 맞춤", "비교", "경사 체험관"], nav_labels)
+
+    st, lvl, _ = fetch("/level")
+    check("GET /level 200 (52 picker items, Lv rules, weather toggle)", st == 200 and lvl.count('class="lv-item"') == 52 and "다녀온 산 고르기" in lvl and "급경사 마스터" in lvl and 'id="level-wx-toggle"' in lvl)
 
     st, courses_html, _ = fetch("/courses")
-    check("GET /courses 200 (52 cards)", st == 200 and courses_html.count('class="ccard"') == 52, courses_html.count('class="ccard"'))
+    n_ccard = len(re.findall(r'<article class="ccard[^"]*"', courses_html))
+    check("GET /courses 200 (52 cards)", st == 200 and n_ccard == 52, n_ccard)
     st, cq, _ = fetch("/courses?q=" + urllib.parse.quote("인왕산"))
     check("/courses?q=인왕산 filters SSR", st == 200 and "인왕산 성곽 코스" in cq and 'data-slug="achasan"' not in cq)
     st, cq2, _ = fetch("/courses?q=" + urllib.parse.quote("없는산이름"))
@@ -76,14 +86,14 @@ def main():
     st, robots, _ = fetch("/robots.txt")
     check("GET /robots.txt 200", st == 200 and "Sitemap:" in robots)
     st, sm, _ = fetch("/sitemap.xml")
-    check("GET /sitemap.xml 200 (59 urls)", st == 200 and sm.count("<loc>") == 7 + 52, sm.count("<loc>"))
+    check("GET /sitemap.xml 200 (60 urls incl. /level)", st == 200 and sm.count("<loc>") == 8 + 52 and "/level" in sm, sm.count("<loc>"))
     st, nf, _ = fetch("/no-such-page-xyz")
     check("GET unknown 404", st == 404)
 
     # API
     st, health_raw, _ = fetch("/api/health")
     h = json.loads(health_raw) if st == 200 else {}
-    check("GET /api/health 200 slope 1.1.0 · 52 courses · key configured", st == 200 and h.get("app") == "slope" and h.get("version") == "1.1.0" and h.get("courses") == 52 and h.get("api_key_configured") is True, h)
+    check("GET /api/health 200 slope 1.2.0 · 52 courses · key configured", st == 200 and h.get("app") == "slope" and h.get("version") == "1.2.0" and h.get("courses") == 52 and h.get("api_key_configured") is True, h)
     check("/api/health exposes last_cron_check field", "last_cron_check" in h)
     st, fr, _ = fetch("/api/freshness")
     fj = json.loads(fr) if st == 200 else {}
@@ -98,6 +108,18 @@ def main():
     apij = json.loads(apic) if st == 200 else {}
     api_courses = apij.get("courses", [])
     check("GET /api/courses 200 (52)", st == 200 and len(api_courses) == 52, len(api_courses))
+    st, wx_raw, _ = fetch("/api/weather")
+    wxj = json.loads(wx_raw) if st == 200 else {}
+    wx_courses = wxj.get("courses") or {}
+    wx_ok = (st == 200 and wxj.get("ok") is True and wxj.get("available") is True and wxj.get("count") == 52
+             and isinstance(wxj.get("excluded_count"), int) and 0 <= wxj["excluded_count"] <= 52
+             and all(wx_courses.get(c["slug"], {}).get("status") in ("clear", "wet_now", "wet_recent") for c in api_courses)
+             and wxj.get("rules", {}).get("wetRecent48Mm") == 2.0)
+    check("GET /api/weather 200 — Open-Meteo live · 52 courses · statuses clear/wet_now/wet_recent", wx_ok, {k: wxj.get(k) for k in ["available", "source", "weather_source", "count", "excluded_count", "at_label"]})
+    wet_slugs = [c["slug"] for c in api_courses if wx_courses.get(c["slug"], {}).get("excluded")]
+    for sl in wet_slugs:
+        w = wx_courses[sl]
+        check(f"weather excluded {sl}: real reason present", bool(w.get("reason")) and w.get("status") in ("wet_now", "wet_recent"), w.get("reason"))
 
     # secret leak scan
     secret_vals = [v for k, v in os.environ.items() if k == "GENRANK_API_KEY" and v and len(v) > 8]
@@ -259,6 +281,92 @@ def main():
         page.wait_for_timeout(300)
         page.screenshot(path=os.path.join(OUT, "slope-match-mobile-result.png"))
         audit(page, "M", "/experience", shot="slope-experience-mobile.png")
+        ctx.close()
+
+        # ---------------- v1.2.0: 내 레벨 personalization + weather exclusion (desktop, fresh profile)
+        ctx = new_ctx({"width": 1440, "height": 900}, 1)
+        page = ctx.new_page()
+        watch(page, "V12")
+        page.goto(BASE + "/level", wait_until="networkidle")
+        page.wait_for_timeout(300)
+        check("v12 /level starts at Lv.1 산책 입문 (empty profile)", page.inner_text("#level-n") == "Lv.1" and page.inner_text("#level-name") == "산책 입문")
+        # pick three real visited courses: 인왕산(34.2%) · 관악산(32.8%) · 아차산(18.1%)
+        for sl in ["inwangsan", "gwanaksan", "achasan"]:
+            page.click(f'.lv-item[data-slug="{sl}"] .lv-ref')
+            page.wait_for_timeout(120)
+        lvl_n = page.inner_text("#level-n"); lvl_name = page.inner_text("#level-name")
+        check("v12 selecting 3 visited courses raises level to Lv.4 바위길 숙련", lvl_n == "Lv.4" and lvl_name == "바위길 숙련", (lvl_n, lvl_name, page.inner_text("#level-summary")))
+        check("v12 level metrics show real measured max downhill 34.2% + 3 courses", page.inner_text("#lm-count") == "3곳" and page.inner_text("#lm-down") == "−34.2%", (page.inner_text("#lm-count"), page.inner_text("#lm-down")))
+        check("v12 selected items show 3-step knee reaction (보통 default)", page.locator('.lv-item[data-slug="inwangsan"] .lv-feel').is_visible() and page.locator('.lv-item[data-slug="inwangsan"] .lv-feel-btn.is-active').inner_text() == "보통")
+        check("v12 level recommendation list renders for Lv.4", page.locator("#level-rec-grid .ccard").count() > 0 and "Lv.4" in page.inner_text("#level-rec-title"), page.locator("#level-rec-grid .ccard").count())
+        page.screenshot(path=os.path.join(OUT, "slope-v12-level.png"))
+        # persist across reload
+        page.reload(wait_until="networkidle"); page.wait_for_timeout(300)
+        check("v12 level + visited courses persist after reload (localStorage slope.profile.v1)", page.inner_text("#level-n") == "Lv.4" and page.locator("#lv-list .lv-item.is-selected").count() == 3 and page.evaluate("() => !!localStorage.getItem('slope.profile.v1')"))
+        # knee reaction '무릎 시큰' on all three → cap lowered one step Lv.3
+        for sl in ["inwangsan", "gwanaksan", "achasan"]:
+            page.click(f'.lv-item[data-slug="{sl}"] .lv-feel-btn[data-feel="sting"]')
+            page.wait_for_timeout(80)
+        check("v12 무릎 시큰 반응 → level stays Lv.4 but cap lowered to Lv.3 with notice", page.inner_text("#level-n") == "Lv.4" and page.locator("#level-cap").is_visible() and "Lv.3" in page.inner_text("#level-cap"), page.inner_text("#level-cap"))
+        for sl in ["inwangsan", "gwanaksan", "achasan"]:
+            page.click(f'.lv-item[data-slug="{sl}"] .lv-feel-btn[data-feel="normal"]')
+            page.wait_for_timeout(80)
+        # home personalization
+        page.goto(BASE + "/", wait_until="networkidle"); page.wait_for_timeout(350)
+        check("v12 home level card shows 내 레벨 Lv.4", page.get_attribute("#level-card", "data-state") == "set" and "Lv.4" in page.inner_text("#level-card"))
+        check("v12 home shows '내 레벨에 딱 맞는 산' section with matched cards", page.locator("#level-rec-section").is_visible() and page.locator("#level-rec-grid .ccard").count() > 0 and "Lv.4" in page.inner_text("#level-rec-title"))
+        check("v12 home course cards show inline level status (다녀옴 / 딱 맞음 / 무릎 주의 / 아직 도전적)", page.locator('#course-grid .ccard[data-slug="inwangsan"] .ccard-lv').inner_text() == "다녀옴" and page.locator("#course-grid .ccard .ccard-lv").count() >= 40)
+        check("v12 home cards show one inline weather status (건조 / 비 예보 / 최근 비)", page.locator('#course-grid .ccard[data-slug="inwangsan"] .ccard-wx').count() == 1)
+        page.screenshot(path=os.path.join(OUT, "slope-v12-home.png"))
+        # weather exclusion toggle (default ON)
+        wet_now = page.locator("#course-grid .ccard.is-wx-out").count()
+        shown_all = page.evaluate("() => Array.from(document.querySelectorAll('#course-grid .ccard')).filter(c => getComputedStyle(c).display !== 'none').length")
+        check("v12 home weather toggle default ON → wet courses hidden from recommendations", page.get_attribute("#wx-toggle", "aria-pressed") == "true" and shown_all == 52 - wet_now, (shown_all, wet_now))
+        page.click("#wx-toggle"); page.wait_for_timeout(150)
+        shown_off = page.evaluate("() => Array.from(document.querySelectorAll('#course-grid .ccard')).filter(c => getComputedStyle(c).display !== 'none').length")
+        check("v12 home weather toggle OFF → excluded courses come back, excluded block hidden", page.get_attribute("#wx-toggle", "aria-pressed") == "false" and shown_off == 52 and not page.locator("#wx-excluded").is_visible(), (shown_off,))
+        page.click("#wx-toggle"); page.wait_for_timeout(150)
+        # detail page visit toggle
+        page.goto(BASE + "/course/jirisan", wait_until="networkidle"); page.wait_for_timeout(300)
+        check("v12 detail shows weather line (min/max temp · 48h rain · today prob) + '이 코스를 다녀왔나요?'", page.locator("#detail-weather").count() == 1 and "최근 48시간" in page.inner_text("#detail-weather") and page.locator("#visit-toggle").count() == 1)
+        page.click("#visit-toggle"); page.wait_for_timeout(200)
+        check("v12 1-tap '이 코스를 다녀왔나요?' adds visited and updates level (Lv.5 via 40%↑ 2 + 5 courses? or stays Lv.4)", page.get_attribute("#visit-toggle", "aria-pressed") == "true" and "반영" in page.inner_text("#visit-state"), (page.inner_text("#visit-state"), page.evaluate("() => JSON.parse(localStorage.getItem('slope.profile.v1')).visited")))
+        page.screenshot(path=os.path.join(OUT, "slope-v12-course.png"))
+        # match page auto-applies level defaults + weather exclusion
+        page.goto(BASE + "/match", wait_until="networkidle"); page.wait_for_timeout(350)
+        check("v12 /match auto-applies 내 레벨 Lv.4 default conditions with note", page.locator("#match-level-note").is_visible() and "내 레벨 Lv.4" in page.inner_text("#match-level-note") and page.locator('[data-match-knee="ok"].is-active').count() == 1 and page.locator('[data-match-time="any"].is-active').count() == 1 and page.locator('[data-match-who="solo"].is-active').count() == 1, page.inner_text("#match-level-note"))
+        wet_match = page.locator("#match-wx-list .mcard").count()
+        check("v12 /match keeps wet courses out of good/avoid and lists them under 날씨·미끄럼으로 제외된 산", wet_match == int(wxj.get("excluded_count", 0)) and page.locator("#match-wx-out").is_visible(), (wet_match, wxj.get("excluded_count")))
+        page.click("#match-wx-toggle"); page.wait_for_timeout(200)
+        check("v12 /match weather toggle OFF puts wet courses back into classification", not page.locator("#match-wx-out").is_visible())
+        page.click("#match-wx-toggle"); page.wait_for_timeout(150)
+        # reset (2 clicks)
+        page.goto(BASE + "/level", wait_until="networkidle"); page.wait_for_timeout(300)
+        page.click("#level-reset"); page.wait_for_timeout(100)
+        check("v12 reset needs 2 clicks (armed state first)", "한 번 더" in page.inner_text("#level-reset") and page.inner_text("#level-n") == "Lv.4")
+        page.click("#level-reset"); page.wait_for_timeout(200)
+        check("v12 second click clears visited + level back to Lv.1", page.inner_text("#level-n") == "Lv.1" and page.locator("#lv-list .lv-item.is-selected").count() == 0)
+        page.goto(BASE + "/", wait_until="networkidle"); page.wait_for_timeout(300)
+        check("v12 home returns to '다녀온 산을 고르면 내 레벨이 정해져요' card after reset", page.get_attribute("#level-card", "data-state") == "empty" and "다녀온 산을 고르면" in page.inner_text("#level-card") and not page.locator("#level-rec-section").is_visible())
+        ctx.close()
+
+        # ---------------- v1.2.0 mobile screenshot + nav last check
+        ctx = new_ctx({"width": 390, "height": 844}, 2, mobile=True)
+        page = ctx.new_page()
+        watch(page, "V12M")
+        page.goto(BASE + "/", wait_until="networkidle"); page.wait_for_timeout(300)
+        page.screenshot(path=os.path.join(OUT, "slope-v12-mobile.png"), full_page=True)
+        page.click("#menu-btn"); page.wait_for_timeout(150)
+        mlinks = page.locator("#main-nav .nav-link").all_inner_texts()
+        check("v12 mobile menu order ends with 경사 체험관", [x.strip() for x in mlinks] == ["내 레벨", "코스 탐색", "내 무릎 맞춤", "비교", "경사 체험관"], mlinks)
+        page.screenshot(path=os.path.join(OUT, "slope-v12-mobile-menu.png"))
+        page.click("#menu-btn"); page.wait_for_timeout(100)
+        resp = page.goto(BASE + "/level", wait_until="networkidle"); page.wait_for_timeout(300)
+        ov = page.evaluate("() => ({sw: document.documentElement.scrollWidth, iw: window.innerWidth})")
+        items_ok = page.evaluate("() => { const it = document.querySelector('.lv-item'); const r = it.getBoundingClientRect(); return r.right <= window.innerWidth + 1 && r.width > 200; }")
+        check("v12 mobile /level: single-column picker fits viewport · no horizontal overflow", resp.status == 200 and ov["sw"] <= ov["iw"] + 1 and items_ok, ov)
+        page.evaluate("() => document.querySelector('.level-picker').scrollIntoView({block:'start'})"); page.wait_for_timeout(300)
+        page.screenshot(path=os.path.join(OUT, "slope-v12-mobile-level.png"))
         ctx.close()
 
         browser.close()

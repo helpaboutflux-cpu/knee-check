@@ -1,16 +1,20 @@
 // SSR rendering for Slope (슬로프) — every page is complete HTML without JavaScript.
 import { esc, fmt, int, angleOf, kneeRatio, sparklineSvg, profileSvg, classOf, ICONS, COLORS } from "./svg.js";
+import { weatherFor, unknownWeather, weatherSummaryText, WEATHER_RULES } from "./weather.js";
+import { LEVEL_SYSTEM, LEVEL_RULES, FEEL_OPTS, FEEL_LABEL, courseTier, levelInfo } from "./level.js";
 
 export const APP_NAME = "Slope";
 export const APP_NAME_KO = "슬로프";
 export const APP_TAGLINE = "AI 추천 산 · 실제 내리막 경사 실측";
-export const VERSION = "1.1.0";
+export const VERSION = "1.2.0";
 
-const NAV = [
+// Menu order: 내 레벨 → 코스 탐색 → 내 무릎 맞춤 → 비교 → 경사 체험관 (경사 체험관 is ALWAYS last)
+export const NAV = [
+  ["level", "/level", "내 레벨"],
   ["courses", "/courses", "코스 탐색"],
-  ["experience", "/experience", "경사 체험관"],
   ["match", "/match", "내 무릎 맞춤"],
   ["compare", "/compare", "비교"],
+  ["experience", "/experience", "경사 체험관"],
 ];
 
 export const KNEE_OPTS = [["ok", "괜찮음"], ["sting", "살짝 시큰"], ["protect", "보호 필요"]];
@@ -137,22 +141,32 @@ export function matchCourses(courses, q = {}) {
 
 /* ------------------------------------------------------------------ layout */
 
-export function clientData(snapshot, base) {
+export function clientData(snapshot, base, weather = null) {
   const data = {
     meta: {
       week: snapshot.meta.week_label, week_start: snapshot.meta.week_start, version: VERSION,
       base: base || "", formula: snapshot.meta.knee_formula, model_names: snapshot.meta.model_names,
+      weather: {
+        available: !!(weather && weather.available), at_label: (weather && weather.at_label) || null,
+        summary: weatherSummaryText(weather), rules: WEATHER_RULES,
+      },
+      level: { system: LEVEL_SYSTEM, rules: LEVEL_RULES, feel: FEEL_OPTS },
     },
-    courses: snapshot.courses.map((c) => ({
-      slug: c.slug, name: c.name, short: c.short, region: c.region, entity: c.entity,
-      rank: c.rank, total: c.total, score: c.score, desc: c.entity_desc,
-      down: c.max_down_pct, avg: c.avg_grade_pct, gain: c.gain_m, loss: c.loss_m, dist: c.dist_km,
-      minE: c.min_ele_m, maxE: c.max_ele_m, ratio: c.knee_load_ratio, risk: c.risk,
-      rev: c.reversal_score, ease: c.ease_level, rt: c.rt_min, oneway: c.oneway,
-      sf: c.steep_from_km, st: c.steep_to_km, window: c.window_m,
-      start: c.start_name, end: c.end_name, alt: c.alternatives,
-      profile: (c.profile || []).map((p) => [p.km, Math.round(p.ele * 10) / 10, p.slope == null ? 0 : p.slope]),
-    })),
+    courses: snapshot.courses.map((c) => {
+      const w = weatherFor(weather, c.slug);
+      return {
+        slug: c.slug, name: c.name, short: c.short, region: c.region, entity: c.entity,
+        rank: c.rank, total: c.total, score: c.score, desc: c.entity_desc,
+        down: c.max_down_pct, avg: c.avg_grade_pct, gain: c.gain_m, loss: c.loss_m, dist: c.dist_km,
+        minE: c.min_ele_m, maxE: c.max_ele_m, ratio: c.knee_load_ratio, risk: c.risk,
+        rev: c.reversal_score, ease: c.ease_level, rt: c.rt_min, oneway: c.oneway,
+        sf: c.steep_from_km, st: c.steep_to_km, window: c.window_m,
+        start: c.start_name, end: c.end_name, alt: c.alternatives,
+        wx: w.status, wxShort: w.short, wxLabel: w.label, wxReason: w.reason || "",
+        wx48: w.recent48, wxToday: w.todayMm, wxProb: w.todayProb,
+        profile: (c.profile || []).map((p) => [p.km, Math.round(p.ele * 10) / 10, p.slope == null ? 0 : p.slope]),
+      };
+    }),
   };
   return JSON.stringify(data).replace(/</g, "\\u003c");
 }
@@ -203,7 +217,7 @@ ${noindex ? '<meta name="robots" content="noindex">' : '<meta name="robots" cont
 <meta name="theme-color" content="#FFFFFF">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="/vendor/fonts/PretendardVariable.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/styles.css?v=12">
+<link rel="stylesheet" href="/styles.css?v=14">
 ${ld}
 </head>
 <body class="page-${esc(page)}">
@@ -215,7 +229,7 @@ ${content}
 </main>
 ${footer(snapshot, freshLine)}
 ${scriptData ? `<script type="application/json" id="slope-data">${scriptData}</script>` : ""}
-<script src="/app.js?v=12" defer></script>
+<script src="/app.js?v=14" defer></script>
 </body>
 </html>`;
 }
@@ -253,7 +267,7 @@ function footer(snapshot, freshLine) {
     <div class="footer-col">
       <span class="foot-k">측정 주 · 갱신</span>
       <p>${esc(freshLine)} · 주간 자동 갱신(Cron) · <a href="/methodology">데이터·방법론</a> · <a href="/sitemap.xml">사이트맵</a></p>
-      <p class="foot-links"><a href="/courses">코스 탐색</a> · <a href="/match">내 무릎 맞춤</a> · <a href="/experience">경사 체험관</a> · <a href="/compare">비교</a></p>
+      <p class="foot-links"><a href="/level">내 레벨</a> · <a href="/courses">코스 탐색</a> · <a href="/match">내 무릎 맞춤</a> · <a href="/compare">비교</a> · <a href="/experience">경사 체험관</a></p>
     </div>
   </div>
   <div class="wrap footer-base">
@@ -265,11 +279,40 @@ function footer(snapshot, freshLine) {
 
 /* ------------------------------------------------------------- course card */
 
-export function courseCard(c) {
+function wxTag(w) {
+  const st = w && w.status ? w.status : "unknown";
+  return `<span class="ccard-wx wx-${st}" title="${esc(w ? w.label : "날씨 불러오는 중")}"><i aria-hidden="true"></i>${esc(w ? w.short : "날씨 확인 중")}</span>`;
+}
+
+function wxLine(w) {
+  if (!w || w.status === "unknown") return "날씨 정보를 불러오지 못했어요 — 추천에서 제외하지 않았어요";
+  const t = (x) => (x == null ? "–" : `${fmt(x)}°`);
+  return `최저 ${t(w.tmin)} / 최고 ${t(w.tmax)} · 최근 48시간 ${fmt(w.recent48)}mm · 오늘 강수확률 ${Math.round(w.todayProb || 0)}% · ${w.short}`;
+}
+
+function weatherExcluded(courses, weather) {
+  const ex = [];
+  for (const c of courses) { const w = weatherFor(weather, c.slug); if (w.excluded) ex.push({ c, w }); }
+  ex.sort((a, b) => (a.w.status === b.w.status ? (b.w.recent48 || 0) - (a.w.recent48 || 0) : (a.w.status === "wet_now" ? -1 : 1)));
+  return ex;
+}
+
+function wxExcludedBlock(courses, weather, id) {
+  if (!weather || !weather.available) return "";
+  const ex = weatherExcluded(courses, weather);
+  return `<div class="wx-excluded" id="${id}">
+    <h3 class="wx-excluded-title">날씨·미끄럼으로 제외된 산 <b>${ex.length}</b></h3>
+    <p class="wx-excluded-note">현재 비/눈이 오거나 오늘 강수·강수확률이 기준을 넘고, 최근 48시간 누적 강수가 2.0mm 이상인 코스는 추천에서 빼요. (Open-Meteo 실측 · ${esc(weather.at_label || "방금")} 기준)</p>
+    ${ex.length ? `<ul class="wx-excl-list">${ex.map(({ c, w }) => `<li data-slug="${esc(c.slug)}"><a href="${courseUrl(c.slug)}">${esc(c.name)}</a><span class="wx-excl-reason">${esc(w.label)} · ${esc(w.reason || w.short)}</span></li>`).join("")}</ul>` : `<p class="saved-empty">지금은 비·젖은 길로 제외된 산이 없어요.</p>`}
+  </div>`;
+}
+
+export function courseCard(c, wx = null) {
   const down = Number(c.max_down_pct);
   const cls = classOf(down);
   const hot = cls.key !== "safe";
-  return `<article class="ccard" data-slug="${esc(c.slug)}" data-down="${down}" data-cat="${cls.key}" data-rev="${c.reversal_score}" data-rank="${c.rank}" data-ease="${c.ease_level}" data-name="${esc(c.name)}" data-region="${esc(c.region)}">
+  const w = wx || unknownWeather();
+  return `<article class="ccard${w.excluded ? " is-wx-out" : ""}" data-slug="${esc(c.slug)}" data-down="${down}" data-cat="${cls.key}" data-rev="${c.reversal_score}" data-rank="${c.rank}" data-ease="${c.ease_level}" data-name="${esc(c.name)}" data-region="${esc(c.region)}" data-wx="${esc(w.status)}">
     <div class="ccard-top">
       <h3 class="ccard-title"><a href="${courseUrl(c.slug)}">${esc(c.name)}</a></h3>
       <span class="ccard-spark">${sparklineSvg(c)}</span>
@@ -278,6 +321,8 @@ export function courseCard(c) {
       <span class="tag tag-${cls.key}"><i aria-hidden="true"></i>${cls.label}</span>
       <span class="ccard-sep">·</span>
       <span class="ccard-sub">하산 ${fmt(c.dist_km)}km · ${esc(c.region)}</span>
+      <span class="ccard-sep">·</span>
+      ${wxTag(w)}
     </div>
     <dl class="ccard-metrics">
       <div><dt>평균 경사도</dt><dd>${fmt(c.avg_grade_pct)}%</dd></div>
@@ -298,18 +343,21 @@ function sortedRecommended(courses) {
 
 /* -------------------------------------------------------------------- home */
 
-export function renderHome(snapshot, fresh, base) {
+export function renderHome(snapshot, fresh, base, weather = null) {
   const meta = snapshot.meta;
   const courses = snapshot.courses;
   const hook = courses.find((c) => c.slug === "inwangsan") || courses.find((c) => c.slug === meta.top_reversal[0]) || courses[0];
   const rec = sortedRecommended(courses);
-  const nSafe = courses.filter((c) => c.max_down_pct < 12).length;
-  const nCare = courses.filter((c) => c.max_down_pct >= 12 && c.max_down_pct < 25).length;
-  const nHard = courses.filter((c) => c.max_down_pct >= 25).length;
+  const exList = weatherExcluded(courses, weather);
+  const vis = courses.filter((c) => !weatherFor(weather, c.slug).excluded);
+  const nSafe = vis.filter((c) => c.max_down_pct < 12).length;
+  const nCare = vis.filter((c) => c.max_down_pct >= 12 && c.max_down_pct < 25).length;
+  const nHard = vis.filter((c) => c.max_down_pct >= 25).length;
+  const wxOn = !!(weather && weather.available);
   const canonical = absUrl(base, "/");
   const ogImage = absUrl(base, "/og/home.png");
   const title = "Slope (슬로프) — AI가 가볍다고 한 산, 실제 내리막 각도는?";
-  const description = `GenRank AI 6곳이 추천한 한국 산·등산로 ${courses.length}곳을 실제 보행 경로와 SRTM 30m 고도로 분석했습니다. ${meta.week_label} 기준 ${hook.name} 최대 내리막 ${fmt(hook.max_down_pct)}%(${fmt(angleOf(hook.max_down_pct))}°)·무릎 하중 ${fmt(hook.knee_load_ratio)}배. 내 무릎·체력 맞춤 필터로 안전한 하산 코스를 찾아보세요.`;
+  const description = `GenRank AI 6곳이 추천한 한국 산·등산로 ${courses.length}곳을 실제 보행 경로와 SRTM 30m 고도로 분석했습니다. ${meta.week_label} 기준 ${hook.name} 최대 내리막 ${fmt(hook.max_down_pct)}%(${fmt(angleOf(hook.max_down_pct))}°)·무릎 하중 ${fmt(hook.knee_load_ratio)}배. 다녀온 산으로 내 산행 레벨을 정하고, 비·젖은 길을 뺀 맞춤 하산 코스를 찾아보세요.`;
 
   const jsonLd = [
     {
@@ -330,7 +378,10 @@ export function renderHome(snapshot, fresh, base) {
     },
   ];
 
-  const cards = rec.map((c) => courseCard(c)).join("\n");
+  const cards = rec.map((c) => courseCard(c, weatherFor(weather, c.slug))).join("\n");
+  const statusLine = wxOn
+    ? `${vis.length}개 코스 표시 · 날씨 제외 ${exList.length} · 무릎 안전 ${nSafe} · 주의 필요 ${nCare} · 도전 ${nHard}`
+    : `${courses.length}개 코스 · 무릎 안전 ${nSafe} · 주의 필요 ${nCare} · 도전 ${nHard}`;
 
   const content = `
 <section class="hero">
@@ -338,10 +389,10 @@ export function renderHome(snapshot, fresh, base) {
     <div class="hero-copy">
       <p class="hero-badge"><i aria-hidden="true"></i>내리막 경사 실측 검증 서비스</p>
       <h1>AI가 가볍다고 한 산,<br>실제 내리막 각도는?</h1>
-      <p class="hero-lead">AI 분석과 실측 데이터로 내 무릎에 부담 없는 안전한 하산 코스를 찾아보세요.</p>
+      <p class="hero-lead">다녀온 산으로 내 산행 레벨을 정하고, 실제 경사와 비·젖은 길을 뺀 코스로 내 무릎에 맞는 안전한 하산을 찾아보세요.</p>
       <div class="hero-cta">
-        <a class="btn btn-primary btn-lg" href="/courses">코스 찾기</a>
-        <a class="btn btn-outline btn-lg" href="/experience">경사 체험관</a>
+        <a class="btn btn-primary btn-lg" href="/level">내 레벨 측정하기</a>
+        <a class="btn btn-outline btn-lg" href="/courses">코스 찾기</a>
       </div>
       <dl class="hero-stats">
         <div><dt>${courses.length} 코스</dt><dd>검증 완료 코스</dd></div>
@@ -361,6 +412,26 @@ export function renderHome(snapshot, fresh, base) {
   </div>
 </section>
 
+<section class="wrap level-strip" aria-label="내 산행 레벨">
+  <div class="level-card" id="level-card" data-state="empty">
+    <div class="level-card-main">
+      <p class="level-k">내 산행 레벨</p>
+      <p class="level-card-title">다녀온 산을 고르면 내 레벨이 정해져요</p>
+      <p class="level-card-sub">52개 실측 코스 중 다녀온 산을 탭하면 최대 내리막 경사·코스 수·무릎 반응으로 Lv.1~Lv.5가 정해지고, 이 브라우저에 기억돼요.</p>
+    </div>
+    <a class="btn btn-primary" href="/level">내 레벨 측정하기</a>
+  </div>
+</section>
+
+<section class="wrap section" id="level-rec-section" hidden>
+  <div class="section-head">
+    <h2 id="level-rec-title">내 레벨에 딱 맞는 산</h2>
+    <a class="section-more" href="/level">내 레벨 자세히 보기 ${ICONS.arrow}</a>
+  </div>
+  <div class="course-grid" id="level-rec-grid"></div>
+  <p class="small muted level-rec-note" id="level-rec-note"></p>
+</section>
+
 <section class="wrap section" id="courses">
   <div class="section-head">
     <h2>추천 하산 코스</h2>
@@ -372,10 +443,15 @@ export function renderHome(snapshot, fresh, base) {
     <button type="button" class="chip" data-filter="care" aria-pressed="false">주의 필요</button>
     <button type="button" class="chip" data-filter="hard" aria-pressed="false">도전 코스</button>
   </div>
-  <p class="filter-status" id="filter-status" aria-live="polite">${courses.length}개 코스 · 무릎 안전 ${nSafe} · 주의 필요 ${nCare} · 도전 ${nHard}</p>
+  <div class="list-tools">
+    <p class="filter-status" id="filter-status" aria-live="polite">${statusLine}</p>
+    <button type="button" class="wx-toggle${wxOn ? " is-on" : ""}" id="wx-toggle" aria-pressed="${wxOn ? "true" : "false"}" title="현재 비/눈 또는 최근 48시간 누적 강수 2.0mm 이상인 코스를 추천에서 제외"><i aria-hidden="true"></i>비·젖은 길 제외</button>
+  </div>
+  <p class="wx-note" id="wx-note">${esc(weatherSummaryText(weather))}</p>
   <div class="course-grid" id="course-grid">
 ${cards}
   </div>
+  ${wxExcludedBlock(courses, weather, "wx-excluded")}
 </section>
 
 <section class="wrap section">
@@ -383,7 +459,7 @@ ${cards}
     <div class="match-band-copy">
       <p class="eyebrow">내 무릎·체력 맞춤 필터</p>
       <h2>내 무릎 상태에 맞는 코스만 골라 드려요</h2>
-      <p>무릎 상태(괜찮음 / 살짝 시큰 / 보호 필요), 원하는 시간(2시간·3시간 이내), 동행(혼자·숙련 / 부모님·초보)을 고르면 <strong>갈 만한 코스</strong>와 <strong>피하는 게 좋아요</strong>로 바로 나눠 보여 드립니다.</p>
+      <p>무릎 상태(괜찮음 / 살짝 시큰 / 보호 필요), 원하는 시간(2시간·3시간 이내), 동행(혼자·숙련 / 부모님·초보)을 고르면 <strong>갈 만한 코스</strong>와 <strong>피하는 게 좋아요</strong>로 바로 나눠 보여 드립니다. 내 레벨이 있으면 조건을 자동으로 맞춰요.</p>
       <div class="match-band-chips" aria-hidden="true">
         <span>무릎 상태</span><span>원하는 시간</span><span>동행</span>
       </div>
@@ -396,9 +472,9 @@ ${cards}
 <section class="wrap section section-steps">
   <div class="section-head"><h2>이렇게 쓰면 좋아요</h2></div>
   <ol class="steps">
-    <li class="step"><span class="step-n">1</span><h3>코스 찾기</h3><p>최대 내리막 경사와 무릎 하중을 보고 오늘 걸을 수 있는 코스를 고릅니다.</p></li>
-    <li class="step"><span class="step-n">2</span><h3>경사 체험관</h3><p>최대 내리막 각도를 슬라이더나 폰 기울기 센서로 직접 맞춰 보고, 내 몸무게로 무릎에 걸리는 하중을 확인합니다.</p></li>
-    <li class="step"><span class="step-n">3</span><h3>비교하고 저장</h3><p>후보 코스 3곳까지 비교표에 담아 고도 단면과 무릎 하중을 나란히 봅니다.</p></li>
+    <li class="step"><span class="step-n">1</span><h3>내 레벨 정하기</h3><p>다녀온 산을 고르면 실제 경사·코스 수·무릎 반응으로 Lv.1~Lv.5가 정해지고 기억됩니다.</p></li>
+    <li class="step"><span class="step-n">2</span><h3>날씨·경사 확인</h3><p>최대 내리막 경사와 무릎 하중을 보고, 비·최근 비로 젖은 산은 추천에서 자동으로 뺍니다.</p></li>
+    <li class="step"><span class="step-n">3</span><h3>체험하고 비교</h3><p>경사 체험관에서 내리막 각도를 직접 느껴 보고, 후보 3곳을 나란히 비교합니다.</p></li>
   </ol>
 </section>
 
@@ -406,7 +482,7 @@ ${cards}
   <div class="how-card">
     <div>
       <p class="eyebrow">이 숫자는 어디서 왔나</p>
-      <h2>AI 추천은 GenRank에서, 경사는 실제 지형에서</h2>
+      <h2>AI 추천은 GenRank에서, 경사는 실제 지형에서, 날씨는 Open-Meteo에서</h2>
       <p>AI 추천 순위·응답 원문·인용 출처는 <a href="https://www.genrank.com/ko-kr/c/places-travel-mountains" target="_blank" rel="noopener">GenRank.com API v2</a>의 <strong>${esc(meta.week_label)}</strong> 측정 결과 그대로입니다. 경사 프로필은 각 코스의 실제 들머리→정상 보행로(OpenStreetMap)를 따라 SRTM 30m 고도를 샘플링해 계산했습니다. 가짜 수치나 임의 보정은 없습니다.</p>
       <p class="how-links"><a href="/methodology">데이터 출처·공식·한계 자세히 보기 ${ICONS.arrow}</a></p>
     </div>
@@ -414,6 +490,7 @@ ${cards}
       <li><strong>GenRank API v2</strong><span>산 및 등산로 ${esc(meta.categories["places-travel-mountains"].total)}곳 순위 · 질문 ${meta.questions.length}개 × AI ${meta.model_names.length}곳 응답 원문 <em>(${esc(meta.week_label)})</em></span></li>
       <li><strong>OpenStreetMap 보행로</strong><span>들머리에서 정상까지 실제 보행 way 연결 그래프 최단 경로</span></li>
       <li><strong>SRTM 30m 고도</strong><span>경로를 16~30개 지점으로 나눠 실측 표고를 샘플링 · ${hooksWindowText(hook)}</span></li>
+      <li><strong>Open-Meteo 날씨</strong><span>현재 강수·오늘 강수/확률·최근 48시간 누적 강수 — 비/눈·최근 비 코스는 추천에서 제외</span></li>
       <li><strong>무릎 하중 추정식</strong><span>평지 1.2배 기준, 내리막 경사도 d%에 0.08·d + 0.003·d² 가산 (35% 상한) — 참고용 추정치</span></li>
     </ul>
   </div>
@@ -421,7 +498,7 @@ ${cards}
 
   return layout({
     title, description, canonical, ogImage, jsonLd, content, snapshot, fresh, navActive: "home", base, page: "home",
-    scriptData: clientData(snapshot, base),
+    scriptData: clientData(snapshot, base, weather),
   });
 }
 
@@ -431,13 +508,13 @@ function hooksWindowText(hook) {
 
 /* ----------------------------------------------------------------- courses */
 
-export function renderCourses(snapshot, fresh, base, query = "") {
+export function renderCourses(snapshot, fresh, base, query = "", weather = null) {
   const meta = snapshot.meta;
   const q = String(query || "").trim();
   const qn = q.replace(/\s+/g, "").toLowerCase();
   const list = qn ? snapshot.courses.filter((c) => [c.name, c.short, c.region, c.entity, c.start_name, c.end_name, c.entity_desc].join(" ").replace(/\s+/g, "").toLowerCase().includes(qn)) : snapshot.courses;
   const sorted = sortedRecommended(list);
-  const cards = sorted.map((c) => courseCard(c)).join("\n");
+  const cards = sorted.map((c) => courseCard(c, weatherFor(weather, c.slug))).join("\n");
   const canonical = absUrl(base, "/courses");
   const title = `코스 탐색 — 등산 코스 ${snapshot.courses.length}곳 최대 내리막 경사·무릎 하중 | ${APP_NAME}`;
   const description = `AI가 추천한 한국 산·등산로 ${snapshot.courses.length}곳의 실제 최대 내리막 경사, 누적 상승, 무릎 하중을 한 화면에서 비교하세요. ${meta.week_label} GenRank 측정 기준.`;
@@ -466,7 +543,7 @@ export function renderCourses(snapshot, fresh, base, query = "") {
   <p class="filter-status" id="filter-status" aria-live="polite">${q ? `‘${esc(q)}’ 검색 결과 ${list.length}개 코스` : `${list.length}개 코스`}</p>
   ${list.length ? `<div class="course-grid" id="course-grid">\n${cards}\n</div>` : `<div class="empty-state"><h2>‘${esc(q)}’에 맞는 코스를 찾지 못했어요</h2><p>산 이름이나 지역으로 다시 검색하거나 <a href="/courses">전체 ${snapshot.courses.length}개 코스</a>를 둘러보세요.</p></div>`}
 </section>`;
-  return layout({ title, description, canonical, ogImage: absUrl(base, "/og/courses.png"), jsonLd, content, snapshot, fresh, navActive: "courses", base, page: "courses", scriptData: clientData(snapshot, base), noindex: !!q });
+  return layout({ title, description, canonical, ogImage: absUrl(base, "/og/courses.png"), jsonLd, content, snapshot, fresh, navActive: "courses", base, page: "courses", scriptData: clientData(snapshot, base, weather), noindex: !!q });
 }
 
 /* ------------------------------------------------------ experience widget */
@@ -565,7 +642,7 @@ export function renderExperience(snapshot, fresh, base, slug = "") {
 
 /* ------------------------------------------------------------------ detail */
 
-export function renderCourse(snapshot, course, fresh, base, allCourses) {
+export function renderCourse(snapshot, course, fresh, base, allCourses, weather = null) {
   const meta = snapshot.meta;
   const c = course;
   const down = c.max_down_pct;
@@ -576,6 +653,7 @@ export function renderCourse(snapshot, course, fresh, base, allCourses) {
   const ogImage = absUrl(base, `/og/course-${c.slug}.png`);
   const title = `${c.name} — 최대 내리막 ${fmt(down)}% · 무릎 하중 ${fmt(c.knee_load_ratio)}배 | ${APP_NAME}`;
   const aiBest = (c.ease || []).find((e) => e.source !== "GenRank AI 설명" && e.text);
+  const wx = weatherFor(weather, c.slug);
   const desc = `AI가 추천한 ${c.name}(${c.region}). 실제 보행로 ${fmt(c.dist_km)}km·누적 상승 ${int(c.gain_m)}m, 최대 내리막 ${fmt(down)}%(경사각 ${fmt(deg)}°, ${c.window_m}m 지속 구간), 추정 무릎 하중 ${fmt(c.knee_load_ratio)}배. ${meta.week_label} GenRank AI 추천 근거와 경사 체험관을 확인하세요.`;
 
   const jsonLd = [
@@ -641,6 +719,12 @@ export function renderCourse(snapshot, course, fresh, base, allCourses) {
     <div class="detail-title">
       <h1>${esc(c.name)}</h1>
       <p class="detail-meta"><span>${esc(c.region)}</span><span>·</span><span>GenRank ${esc(c.cat_name || "산 및 등산로")} ${c.rank}위 / ${c.total || "–"}</span><span>·</span>${liveBadge(snapshot, fresh)}</p>
+      <p class="detail-weather" id="detail-weather"><span class="wx-dot wx-${esc(wx.status)}"></span>${esc(wxLine(wx))}</p>
+      <div class="visit-row" id="visit-row" data-slug="${esc(c.slug)}">
+        <span class="visit-q">이 코스를 다녀왔나요?</span>
+        <button type="button" class="visit-btn" id="visit-toggle" aria-pressed="false">다녀왔어요</button>
+        <span class="visit-state" id="visit-state" aria-live="polite"></span>
+      </div>
     </div>
     <div class="detail-actions">
       <button type="button" class="btn btn-outline btn-sm js-save" data-slug="${esc(c.slug)}" aria-pressed="false">${ICONS.bookmark}<span>북마크</span></button>
@@ -765,25 +849,30 @@ ${qstatRows || '<tr><td colspan="4" class="muted">집계된 질문 통계가 없
 </section>
 </article>`;
 
-  return layout({ title, description: desc, canonical, ogImage, jsonLd, content, snapshot, fresh, navActive: "courses", base, page: "course", scriptData: clientData(snapshot, base) });
+  return layout({ title, description: desc, canonical, ogImage, jsonLd, content, snapshot, fresh, navActive: "courses", base, page: "course", scriptData: clientData(snapshot, base, weather) });
 }
 
 /* ------------------------------------------------------------------- match */
 
-export function renderMatch(snapshot, fresh, base, query = {}) {
+export function renderMatch(snapshot, fresh, base, query = {}, weather = null) {
   const p = normalizeMatch(query);
-  const res = matchCourses(snapshot.courses, p);
+  const wxOn = !!(weather && weather.available);
+  const all = snapshot.courses;
+  const safe = wxOn ? all.filter((c) => !weatherFor(weather, c.slug).excluded) : all;
+  const res = matchCourses(safe, p);
+  const exCount = all.length - safe.length;
   const meta = snapshot.meta;
   const canonical = absUrl(base, "/match");
   const title = `내 무릎 맞춤 필터 — 무릎 상태·시간·동행으로 고르는 하산 코스 | ${APP_NAME}`;
-  const description = `무릎 상태(괜찮음·살짝 시큰·보호 필요), 원하는 시간, 동행에 따라 ${snapshot.courses.length}개 산행 코스를 ‘갈 만한 코스’와 ‘피하는 게 좋아요’로 나눠 보여 드립니다.`;
+  const description = `무릎 상태(괜찮음·살짝 시큰·보호 필요), 원하는 시간, 동행에 따라 ${snapshot.courses.length}개 산행 코스를 ‘갈 만한 코스’와 ‘피하는 게 좋아요’로 나눠 보여 드립니다. 비·최근 비로 젖은 산은 추천에서 자동으로 제외합니다.`;
   const jsonLd = [{ "@context": "https://schema.org", "@type": "WebPage", name: title, url: canonical, description, isPartOf: { "@type": "WebApplication", name: APP_NAME, url: absUrl(base, "/") } }];
   const seg = (name, opts, cur) => `<div class="seg" role="group" aria-label="${name === "knee" ? "무릎 상태" : name === "time" ? "원하는 시간" : "동행"}">${opts.map(([k, label]) => `<button type="button" class="seg-btn${k === cur ? " is-active" : ""}" data-match-${name}="${k}" aria-pressed="${k === cur ? "true" : "false"}">${label}</button>`).join("")}</div>`;
   const content = `
 <section class="wrap match-head">
   <p class="eyebrow"><a href="/">홈</a> / 내 무릎 맞춤</p>
   <h1>내 무릎 맞춤 필터</h1>
-  <p class="lead">내 무릎에 무리 없는 코스를 찾아드려요.</p>
+  <p class="lead">내 무릎에 무리 없는 코스를 찾아드려요. 비·최근 비로 젖은 산은 추천에서 자동으로 뺍니다.</p>
+  <p class="match-level-note" id="match-level-note" hidden></p>
 </section>
 <section class="wrap match-layout">
   <div class="panel match-form">
@@ -794,7 +883,14 @@ export function renderMatch(snapshot, fresh, base, query = {}) {
     <button type="button" class="btn btn-primary btn-block btn-lg" id="match-go">코스 추천 보기</button>
   </div>
   <div class="match-results" id="match-results" aria-live="polite">
-    <div class="match-res-head"><h2>맞춤 코스 분석 결과</h2><p class="small muted" id="match-summary">${esc(matchSummaryText(res))}</p></div>
+    <div class="match-res-head">
+      <h2>맞춤 코스 분석 결과</h2>
+      <div class="list-tools">
+        <p class="small muted" id="match-summary">${esc(matchSummaryText(res, exCount))}</p>
+        <button type="button" class="wx-toggle${wxOn ? " is-on" : ""}" id="match-wx-toggle" aria-pressed="${wxOn ? "true" : "false"}" title="현재 비/눈 또는 최근 48시간 누적 강수 2.0mm 이상인 코스를 추천에서 제외"><i aria-hidden="true"></i>비·젖은 길 제외</button>
+      </div>
+      <p class="wx-note" id="match-wx-note">${esc(weatherSummaryText(weather))}</p>
+    </div>
     <div class="match-good">
       <h3 class="match-cat is-good">${ICONS.checkCircle} 갈 만한 코스 <b>${res.good.length}</b></h3>
       <div class="match-list" id="match-good-list">
@@ -809,15 +905,30 @@ ${res.avoid.slice(0, 6).map((x) => matchCard(x.c, false, x.reason)).join("\n")}
       </div>
       ${res.avoid.length > 6 ? `<p class="small muted">외 ${res.avoid.length - 6}곳은 <a href="/courses">코스 탐색</a>에서 볼 수 있어요.</p>` : ""}
     </div>
+    <div class="match-wx-out" id="match-wx-out">
+      <h3 class="match-cat is-wx">${ICONS.alert} 날씨·미끄럼으로 제외된 산 <b id="match-wx-count">${exCount}</b></h3>
+      <div class="match-list" id="match-wx-list">${weatherExcludedHtml(all, weather)}</div>
+    </div>
   </div>
 </section>
-<p class="wrap small muted match-basis">분류 기준: 무릎 상태별 최대 내리막 한도(괜찮음 25% · 살짝 시큰 15% · 보호 필요 8%) · 원하는 시간(2시간·3시간 이내) · 부모님·초보 동행은 내리막 15% 이하·3시간 이내·누적 상승 800m 이하. ${esc(meta.week_label)} 실측 기준입니다.</p>`;
+<p class="wrap small muted match-basis">분류 기준: 무릎 상태별 최대 내리막 한도(괜찮음 25% · 살짝 시큰 15% · 보호 필요 8%) · 원하는 시간(2시간·3시간 이내) · 부모님·초보 동행은 내리막 15% 이하·3시간 이내·누적 상승 800m 이하. 날씨 기준: 현재 비/눈 또는 오늘 강수 1.0mm·강수확률 60% 이상 = 비/눈 예보, 최근 48시간 누적 강수 2.0mm 이상 = 최근 비 (둘 다 추천 제외). ${esc(meta.week_label)} 실측 기준입니다.</p>`;
 
-  return layout({ title, description, canonical, ogImage: absUrl(base, "/og/home.png"), jsonLd, content, snapshot, fresh, navActive: "match", base, page: "match", scriptData: clientData(snapshot, base) });
+  return layout({ title, description, canonical, ogImage: absUrl(base, "/og/home.png"), jsonLd, content, snapshot, fresh, navActive: "match", base, page: "match", scriptData: clientData(snapshot, base, weather) });
 }
 
-function matchSummaryText(res) {
-  return `조건에 맞는 코스 ${res.good.length}곳 · 피하는 게 좋아요 ${res.avoid.length}곳`;
+function weatherExcludedHtml(courses, weather) {
+  if (!weather || !weather.available) return `<p class="muted small">날씨 정보를 불러오지 못했어요 — 추천에서 제외하지 않았어요.</p>`;
+  const ex = weatherExcluded(courses, weather);
+  if (!ex.length) return `<p class="muted small">지금은 비·젖은 길로 제외된 산이 없어요.</p>`;
+  return ex.map(({ c, w }) => `<article class="mcard is-wx" data-slug="${esc(c.slug)}">
+    <div class="mcard-top"><h4><a href="${courseUrl(c.slug)}">${esc(c.short)}</a></h4><span class="mcard-wx-state">${esc(w.short)}</span></div>
+    <p class="mcard-line"><span class="is-hot">${downStr(c.max_down_pct)}</span><span class="mcard-dot">·</span><span>무릎 하중 ${fmt(c.knee_load_ratio)}배</span></p>
+    <p class="mcard-wx-reason">${esc(w.label)}<span class="mcard-eta">${esc(w.reason || w.short)}</span></p>
+  </article>`).join("\n");
+}
+
+function matchSummaryText(res, exCount = 0) {
+  return `조건에 맞는 코스 ${res.good.length}곳 · 피하는 게 좋아요 ${res.avoid.length}곳${exCount ? ` · 날씨 제외 ${exCount}곳` : ""}`;
 }
 
 export function matchCard(c, good, reason = "") {
@@ -930,6 +1041,124 @@ export function renderSaved(snapshot, fresh, base) {
   return layout({ title, description, canonical, ogImage: absUrl(base, "/og/saved.png"), jsonLd, content, snapshot, fresh, navActive: "", base, page: "saved", scriptData: clientData(snapshot, base) });
 }
 
+/* ------------------------------------------------------------------ level */
+
+export function regionGroup(region) {
+  const w = String(region || "").split(/\s+/)[0] || "";
+  if (["서울", "경기", "인천"].includes(w)) return "수도권";
+  if (w === "강원") return "강원";
+  if (["충북", "충남", "대전", "세종"].includes(w)) return "충청";
+  if (["전북", "전남", "광주", "광주·전남"].includes(w)) return "전라";
+  if (["경북", "경남", "대구", "대구·경북", "부산", "울산"].includes(w)) return "경상";
+  if (w === "제주") return "제주";
+  return "기타";
+}
+
+export const REGION_GROUPS = ["수도권", "강원", "충청", "전라", "경상", "제주"];
+
+export function renderLevel(snapshot, fresh, base, weather = null) {
+  const courses = snapshot.courses;
+  const meta = snapshot.meta;
+  const wxOn = !!(weather && weather.available);
+  const canonical = absUrl(base, "/level");
+  const title = `내 레벨 — 다녀온 산으로 정하는 내 산행 레벨 Lv.1~Lv.5 | ${APP_NAME}`;
+  const description = `다녀온 산을 고르면 실제 최대 내리막 경사·코스 수·무릎 반응으로 내 산행 레벨(Lv.1 산책 입문~Lv.5 급경사 마스터)이 정해지고 이 브라우저에 기억됩니다. 내 레벨에 딱 맞는 산과 비·젖은 길 제외 추천을 확인하세요.`;
+  const jsonLd = [{ "@context": "https://schema.org", "@type": "WebPage", name: title, url: canonical, description, isPartOf: { "@type": "WebApplication", name: APP_NAME, url: absUrl(base, "/") } }];
+
+  const regionChips = [`<button type="button" class="chip is-active" data-lv-region="all" aria-pressed="true">전체</button>`]
+    .concat(REGION_GROUPS.map((g) => `<button type="button" class="chip" data-lv-region="${esc(g)}" aria-pressed="false">${esc(g)}</button>`)).join("");
+  const diffChips = [
+    `<button type="button" class="chip is-active" data-lv-diff="all" aria-pressed="true">전체</button>`,
+    `<button type="button" class="chip" data-lv-diff="safe" aria-pressed="false">무릎 안전</button>`,
+    `<button type="button" class="chip" data-lv-diff="care" aria-pressed="false">주의 필요</button>`,
+    `<button type="button" class="chip" data-lv-diff="hard" aria-pressed="false">도전 코스</button>`,
+  ].join("");
+
+  const items = courses.map((c) => {
+    const cls = classOf(c.max_down_pct);
+    const w = weatherFor(weather, c.slug);
+    const rg = regionGroup(c.region);
+    const hay = [c.name, c.short, c.region, c.entity].join(" ").toLowerCase();
+    return `<div class="lv-item" data-slug="${esc(c.slug)}" data-region="${esc(rg)}" data-cat="${cls.key}" data-wx="${esc(w.status)}" data-hay="${esc(hay)}">
+      <button type="button" class="lv-ref" data-slug="${esc(c.slug)}" aria-pressed="false">
+        <span class="lv-ref-check" aria-hidden="true">${ICONS.check}</span>
+        <span class="lv-ref-body"><strong>${esc(c.name)}</strong><small>${esc(c.region)} · 최대 내리막 ${fmt(c.max_down_pct)}% · 무릎 하중 ${fmt(c.knee_load_ratio)}배 · ${esc(w.short)}</small></span>
+        <span class="lv-ref-down ${cls.key === "safe" ? "is-safe" : "is-hot"}">−${fmt(c.max_down_pct)}%</span>
+      </button>
+      <div class="lv-feel" data-slug="${esc(c.slug)}" role="group" aria-label="${esc(c.short)} 무릎 반응" hidden>
+        <span class="lv-feel-k">이 코스가 나에게</span>
+        ${FEEL_OPTS.map(([k, label]) => `<button type="button" class="lv-feel-btn${k === "normal" ? " is-active" : ""}" data-feel="${k}" aria-pressed="${k === "normal" ? "true" : "false"}">${label}</button>`).join("")}
+      </div>
+    </div>`;
+  }).join("\n");
+
+  const rulesHtml = LEVEL_SYSTEM.map((lv) => {
+    const hint = lv.level === 1 ? "다녀온 산이 없거나 완만한(12% 미만) 코스만"
+      : lv.level === 2 ? "최대 내리막 12%↑ 코스 또는 2코스 이상"
+      : lv.level === 3 ? "최대 내리막 20%↑ 코스 또는 4코스 이상"
+      : lv.level === 4 ? "최대 내리막 30%↑ 코스 또는 6코스 이상"
+      : "최대 내리막 40%↑ 코스 2곳(총 4코스↑) 또는 10코스 이상";
+    return `<li><b>${lv.level === 1 ? "Lv.1" : "Lv." + lv.level} ${esc(lv.name)}</b><span>${esc(hint)}</span></li>`;
+  }).join("");
+
+  const content = `
+<section class="wrap page-head">
+  <p class="eyebrow"><a href="/">홈</a> / 내 레벨</p>
+  <h1>내 레벨</h1>
+  <p class="lead">다녀온 산을 고르면 실제 최대 내리막 경사·코스 수·무릎 반응으로 Lv.1~Lv.5가 정해지고, 이 브라우저에 기억됩니다.</p>
+</section>
+<section class="wrap level-layout">
+  <aside class="panel level-result" id="level-result" aria-live="polite">
+    <p class="level-k">내 산행 레벨</p>
+    <div class="level-head"><span class="level-n" id="level-n">Lv.1</span><span class="level-name" id="level-name">산책 입문</span></div>
+    <p class="level-summary" id="level-summary">아직 다녀온 산을 고르지 않았어요. 오른쪽에서 다녀온 산을 골라 보세요.</p>
+    <dl class="level-metrics">
+      <div><dt>다녀온 코스</dt><dd id="lm-count">0곳</dd></div>
+      <div><dt>최대 내리막</dt><dd id="lm-down">–</dd></div>
+      <div><dt>무릎 하중</dt><dd id="lm-ratio">–</dd></div>
+      <div><dt>무릎 반응</dt><dd id="lm-feel">–</dd></div>
+    </dl>
+    <p class="level-next" id="level-next">다음 레벨 Lv.2 둘레길까지: 최대 내리막 12%↑ 코스 1곳 또는 코스 2곳 (현재 0곳)</p>
+    <p class="level-cap" id="level-cap" hidden></p>
+    <div class="level-reset-row"><button type="button" class="level-reset" id="level-reset">기록 초기화</button><span class="level-reset-note" id="level-reset-note" hidden>한 번 더 누르면 지워져요</span></div>
+    <div class="level-legend">
+      <p class="level-legend-k">레벨 기준 — 가짜 점수 없이 실측 지표 그대로</p>
+      <ul class="level-rules">${rulesHtml}</ul>
+      <p class="level-legend-note">무릎 시큰 반응이 절반 이상이면 권장 난이도 상한을 한 단계 낮춰 안전하게 안내해요. 날씨로 제외된 산은 '내 레벨에 딱 맞는 산' 추천에서 뺍니다.</p>
+    </div>
+  </aside>
+  <div class="level-main">
+    <div class="panel level-picker">
+      <div class="level-picker-head">
+        <h2>다녀온 산 고르기 <small>52개 실측 코스 · 여러 곳 선택 가능</small></h2>
+        <label class="level-search"><span class="search-ic">${ICONS.search}</span><input type="search" id="level-search" placeholder="산 이름·지역 검색" aria-label="다녀온 산 검색" autocomplete="off"></label>
+      </div>
+      <div class="chip-row" id="level-region-chips" role="group" aria-label="지역">${regionChips}</div>
+      <div class="chip-row" id="level-diff-chips" role="group" aria-label="난이도">${diffChips}</div>
+      <div class="lv-list" id="lv-list">
+${items}
+      </div>
+      <p class="small muted" id="lv-empty" hidden>조건에 맞는 코스가 없어요. 검색어나 칩을 바꿔 보세요.</p>
+    </div>
+    <div class="panel level-wx-panel">
+      <div class="panel-head panel-head-plain">
+        <h2>날씨 기준 추천</h2>
+        <button type="button" class="wx-toggle${wxOn ? " is-on" : ""}" id="level-wx-toggle" aria-pressed="${wxOn ? "true" : "false"}" title="현재 비/눈 또는 최근 48시간 누적 강수 2.0mm 이상인 코스를 추천에서 제외"><i aria-hidden="true"></i>비·젖은 길 제외</button>
+      </div>
+      <p class="wx-note" id="level-wx-note">${esc(weatherSummaryText(weather))}</p>
+      ${wxExcludedBlock(courses, weather, "wx-excluded-level")}
+    </div>
+    <div class="panel level-rec-panel" id="level-rec-panel">
+      <div class="panel-head panel-head-plain"><h2 id="level-rec-title">내 레벨에 딱 맞는 산</h2><span class="small muted" id="level-rec-count"></span></div>
+      <p class="small muted" id="level-rec-note">다녀온 산을 고르면 내 레벨에 맞는 산을 여기에 모아 드려요.</p>
+      <div class="course-grid course-grid-2" id="level-rec-grid"></div>
+    </div>
+  </div>
+</section>`;
+
+  return layout({ title, description, canonical, ogImage: absUrl(base, "/og/home.png"), jsonLd, content, snapshot, fresh, navActive: "level", base, page: "level", scriptData: clientData(snapshot, base, weather) });
+}
+
 /* -------------------------------------------------------------- methodology */
 
 export function renderMethodology(snapshot, fresh, base) {
@@ -966,9 +1195,13 @@ export function renderMethodology(snapshot, fresh, base) {
     <p>경로의 표고를 3점 이동평균으로 살짝 다듬은 뒤, <strong>${meta.courses ? 500 : 500}m 지속 구간</strong>(짧은 코스는 경로의 40%)의 평균 기울기가 가장 큰 구간을 찾습니다. 왕복 코스는 정상에서 되돌아 내려올 때의 하강 기울기를, 편도 코스는 실제 진행 방향의 하강 기울기를 경사도(%)로 씁니다.</p>
     <h2>4. 무릎 하중 추정식</h2>
     <p><code>ratio(d) = 1.2 + 0.08·d + 0.003·d²</code> (d = 최대 내리막 경사도 %, 35% 상한) — 평지 보행을 체중의 1.2배로 보고, 내리막 경사가 가팔라질수록 무릎 충격이 커지는 것을 참고용으로 추정한 값입니다. 의학적 진단이 아닙니다.</p>
-    <h2>5. 한계</h2>
+    <h2>5. 내 산행 레벨 (Lv.1~Lv.5) — 이 브라우저에만 저장</h2>
+    <p>다녀온 산을 고르면 그 코스들의 <strong>실측 최대 내리막 경사</strong>와 <strong>다녀온 코스 수</strong>, 그리고 고른 <strong>무릎 반응</strong>(편했음·보통·무릎 시큰)으로만 레벨을 정합니다. <code>Lv.2</code> 최대 내리막 12%↑ 또는 2코스 · <code>Lv.3</code> 20%↑ 또는 4코스 · <code>Lv.4</code> 30%↑ 또는 6코스 · <code>Lv.5</code> 40%↑ 2곳(총 4코스↑) 또는 10코스. 무릎 시큰 비율이 50% 이상이면 권장 난이도 상한을 한 단계 낮춥니다. 레벨·다녀온 산 기록은 서버로 보내지 않고 이 브라우저의 <code>localStorage</code>(<code>slope.profile.v1</code>)에만 남습니다.</p>
+    <h2>6. 날씨 기준 추천 제외 — Open-Meteo</h2>
+    <p>각 코스 정상 좌표의 실측 예보를 <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> <code>/v1/forecast</code>(무료, API 키 없음)에서 한 번에 받아 판정합니다. <strong>비/눈 예보</strong>(현재 비·눈 또는 오늘 강수 1.0mm↑ 또는 오늘 강수확률 60%↑)와 <strong>최근 비</strong>(최근 48시간 누적 강수 2.0mm↑)는 추천에서 빼고, 실제 강수량과 함께 이유를 표시합니다. 예보를 불러오지 못하면 추천에서 잘못 제외하지 않도록 아무 코스도 빼지 않습니다. 결과는 Worker 캐시에 30분간 보관합니다.</p>
+    <h2>7. 한계</h2>
     <ul class="method-list"><li>OpenTopoData SRTM 30m가 응답하지 않아 Copernicus DEM 90m로 대체된 코스는 실제 계단·바위의 짧은 변화를 완만하게 표현할 수 있습니다.</li><li>코스는 대표 들머리→정상 경로 한 개이며, 다른 등산로로 오르내리면 수치가 달라집니다.</li><li>날씨·노면 상태·개인 체력은 반영하지 않습니다.</li></ul>
-    <h2>6. 갱신</h2>
+    <h2>8. 갱신</h2>
     <p>스냅샷: ${esc(meta.generated_at)} · 측정 ${esc(String(meta.measured_from).slice(0, 10))} · 최신 확인: ${esc(freshnessLine(snapshot, fresh))}</p>
   </div>
 </section>`;
@@ -990,7 +1223,7 @@ export function renderRobots(base) {
 
 export function renderSitemap(snapshot, base) {
   const now = String(snapshot.meta.generated_at || "").slice(0, 10);
-  const urls = ["/", "/courses", "/experience", "/match", "/compare", "/saved", "/methodology", ...snapshot.courses.map((c) => courseUrl(c.slug))]
+  const urls = ["/", "/level", "/courses", "/experience", "/match", "/compare", "/saved", "/methodology", ...snapshot.courses.map((c) => courseUrl(c.slug))]
     .map((u) => `  <url><loc>${esc(absUrl(base, u))}</loc><lastmod>${now}</lastmod></url>`).join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`;
 }
