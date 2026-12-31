@@ -1,7 +1,7 @@
-// Slope (슬로프) v1.2.0 — Cloudflare Worker: SSR pages + JSON API + GenRank API v2 freshness + Open-Meteo weather + weekly Cron.
+// Slope (슬로프) v1.2.2 — Cloudflare Worker: SSR pages + JSON API + GenRank API v2 live/cached rankings + Open-Meteo weather + weekly Cron.
 // Worker: knee-check · https://knee-check.helpaboutflux.workers.dev
 import snapshot from "./snapshot.json" with { type: "json" };
-import { checkFreshness, fetchRunsLive, fetchLiveRankings, runScheduledCheck, getCronStatus } from "./lib/genrank.js";
+import { checkFreshness, fetchRunsLive, fetchLiveRankings, getLiveRankingsCached, runScheduledCheck, getCronStatus } from "./lib/genrank.js";
 import {
   VERSION, APP_NAME, renderHome, renderCourses, renderCourse, renderCompare, renderMethodology,
   renderSaved, renderNotFound, renderRobots, renderSitemap, renderMatch, renderExperience, renderLevel, courseUrl,
@@ -141,7 +141,17 @@ export default {
     let weather = null;
     try { weather = await getWeather(env, ctx, snapshot); } catch { weather = null; }
 
-    if (path === "/") return html(renderHome(snapshot, fresh, base, weather));
+    if (path === "/") {
+      // Live GenRank API v2 TOP 5 rendered on the home page (memory 1h → Cache API keyed by week_start → live call).
+      // Only called when the /runs freshness check succeeded, so a dead API never adds a second timeout.
+      let live = null;
+      try {
+        live = (fresh && fresh.ok)
+          ? await getLiveRankingsCached(env, ctx, fresh.latest_week_start || snapshot.meta.week_start, 5)
+          : { ok: false, source: "none", error: (fresh && fresh.error) || "freshness_unavailable" };
+      } catch (e) { live = { ok: false, source: "none", error: String((e && e.message) || e).slice(0, 60) }; }
+      return html(renderHome(snapshot, fresh, base, weather, live));
+    }
     if (path === "/level") return html(renderLevel(snapshot, fresh, base, weather));
     if (path === "/courses") {
       const q = url.searchParams.get("q") || "";
@@ -177,7 +187,7 @@ export default {
 
   // Weekly Cron Trigger (wrangler.toml [triggers] crons): verify the latest completed GenRank week at runtime.
   async scheduled(event, env, ctx) {
-    const p = runScheduledCheck(env, snapshot.meta).then((s) => {
+    const p = runScheduledCheck(env, snapshot.meta, ctx).then((s) => {
       console.log(JSON.stringify({ cron: "genrank-weekly-check", scheduled_at: event && event.scheduledTime ? new Date(event.scheduledTime).toISOString() : null, ...s }));
       return s;
     }).catch((e) => console.log(JSON.stringify({ cron: "genrank-weekly-check", ok: false, error: String(e).slice(0, 120) })));

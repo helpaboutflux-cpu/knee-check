@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Slope (슬로프) v1.2.1 — live QA on the deployed URL.
+"""Slope (슬로프) v1.2.2 — live QA on the deployed URL.
 
 Covers: HTTP/SSR checks for every route + all 52 course pages, secret-leak scan, emoji scan,
 Playwright desktop (1440×900) + mobile (390×844) checks: console errors, failed requests,
@@ -57,8 +57,18 @@ def main():
     check("home exposes individual GenRank entity links (≥52) + question links (≥5) + category link in first HTML", n_home_ent >= 52 and n_home_q >= 5 and "https://www.genrank.com/ko-kr/c/places-travel-mountains" in home, (n_home_ent, n_home_q))
     check("home hero: moment line + next-action flow + revisit reason visible", all(x in home for x in ["오늘 내 무릎·날씨로 갈 수 있는 산", "다음 행동", "재방문:", "다녀왔어요", "#wx-excluded"]))
     check("home course cards show measurement week next to GenRank rank", home.count('ccard-week') >= 52 and "2026-53 주" in home)
-    check("home no fake placeholders", all(x not in home for x in ["김등산", "2024.10.12", "시작하기", "무릎 괜찮아요"]))
     check("home JSON-LD WebApplication + ItemList", '"@type":"WebApplication"' in home and '"@type":"ItemList"' in home)
+    # ---- v1.2.2: hero contrast block, short lead, immediate actions, revisit chips
+    check("v1.2.2 home hero: AI 평가 vs 실제 경사 block in first HTML (real AI quote + −34.2% ×7.4배 + GenRank 근거)", 'class="ai-vs ai-vs-hero"' in home and "AI 평가 vs 실제 경사" in home and "쉬움" in home and "−34.2%" in home and "×7.4배" in home and 'class="ai-vs-ev"' in home, home.count('ai-vs'))
+    check("v1.2.2 home hero: immediate actions 추천 코스 보기(#courses) + 내 무릎 맞춤(/match)", 'href="#courses">추천 코스 보기<' in home and 'href="/match">내 무릎 맞춤<' in home)
+    check("v1.2.2 home hero: one-line revisit chips (날씨 30분 갱신 · GenRank 주간 변동 · 측정 주)", 'id="hero-revisit"' in home and "날씨 30분 갱신" in home and "GenRank 주간 변동" in home and home.count('class="revisit-chip"') == 3)
+    check("v1.2.2 home cards: 52 AI 평가 vs 실제 경사 blocks with quote + measured numbers + GenRank 근거", home.count('class="ai-vs"') >= 52 and home.count('class="ai-vs-q"') >= 52 and home.count('class="ai-vs-ev"') >= 52 and home.count('class="ai-vs-real"') >= 52, home.count('class="ai-vs"'))
+    m_live = re.search(r'<section[^>]+id="genrank-live"[^>]+data-live="([^"]+)"', home)
+    live_src = m_live.group(1) if m_live else ""
+    live_block = home[home.find('id="genrank-live"'):home.find('id="genrank-live"') + 8000] if m_live else ""
+    check("v1.2.2 home live band uses the runtime GenRank API v2 response (live/cache/memory, 5 rows, measured slope next to AI rank)", live_src in ("live", "cache", "memory") and live_block.count('class="live-row"') == 5 and "실시간 GenRank AI 추천 TOP 5 vs 실제 경사" in live_block and "실측 최대" in live_block and "genrank-live-v1" in live_block and "주간 Cron" in live_block, live_src)
+    check("v1.2.2 home live band row 1 matches 설악산 to its measured course with GenRank 근거 link", 'data-name="설악산"' in live_block and "−61.4%" in live_block and "/course/seoraksan-gwongeumseong" in live_block)
+    check("home no fake placeholders", all(x not in home for x in ["김등산", "2024.10.12", "시작하기", "무릎 괜찮아요"]))
     check("home meta description + canonical + og:image", 'name="description"' in home and 'rel="canonical"' in home and 'property="og:image"' in home)
     check("home no emoji", not EMOJI.search(re.sub(r"<script[\s\S]*?</script>", "", home)))
     check("home 내 레벨 card + 비·젖은 길 제외 toggle + weather note", "level-card" in home and "다녀온 산을 고르면 내 레벨이 정해져요" in home and 'id="wx-toggle"' in home and "Open-Meteo" in home)
@@ -76,6 +86,7 @@ def main():
     n_c_ent = len(re.findall(r'href="https://www\.genrank\.com/ko-kr/e/', courses_html))
     n_c_q = len(re.findall(r'href="https://www\.genrank\.com/ko-kr/q/', courses_html))
     check("/courses SSR exposes 52 GenRank entity links + question links + source line", n_c_ent >= 52 and n_c_q >= 5 and "src-line" in courses_html, (n_c_ent, n_c_q))
+    check("v1.2.2 /courses: every card has the AI 평가 vs 실제 경사 block + GenRank 근거 link", courses_html.count('class="ai-vs"') == 52 and courses_html.count('class="ai-vs-ev"') == 52 and courses_html.count('class="ai-vs-q"') == 52, courses_html.count('class="ai-vs"'))
     check("/courses does NOT hide weather-excluded cards via CSS-only rule (no #courses wrapper)", 'id="courses"' not in courses_html)
     st, cq, _ = fetch("/courses?q=" + urllib.parse.quote("인왕산"))
     check("/courses?q=인왕산 filters SSR", st == 200 and "인왕산 성곽 코스" in cq and 'data-slug="achasan"' not in cq)
@@ -103,7 +114,7 @@ def main():
     # API
     st, health_raw, _ = fetch("/api/health")
     h = json.loads(health_raw) if st == 200 else {}
-    check("GET /api/health 200 slope 1.2.1 · 52 courses · key configured", st == 200 and h.get("app") == "slope" and h.get("version") == "1.2.1" and h.get("courses") == 52 and h.get("api_key_configured") is True, h)
+    check("GET /api/health 200 slope 1.2.2 · 52 courses · key configured", st == 200 and h.get("app") == "slope" and h.get("version") == "1.2.2" and h.get("courses") == 52 and h.get("api_key_configured") is True, h)
     check("/api/health exposes last_cron_check field", "last_cron_check" in h)
     st, fr, _ = fetch("/api/freshness")
     fj = json.loads(fr) if st == 200 else {}
@@ -137,17 +148,27 @@ def main():
     leaked = [p for p in ["/api/health", "/api/freshness", "/api/genrank/runs", "/api/genrank/live", "/api/courses", "/"] if any(v in fetch(p)[1] for v in secret_vals)]
     check("no GENRANK_API_KEY value leaked in API/HTML responses", not leaked, leaked)
 
-    # all course pages
+    # all course pages (+ v1.2.2 unique title / description / og:image per slug)
     all_ok, bad = True, []
+    titles, descs, ogs = {}, {}, {}
     for c in api_courses:
         s, html, _ = fetch("/course/" + urllib.parse.quote(c["slug"]))
         ok = (s == 200 and c["name"] in html and "최대 내리막" in html and "genrank.com" in html and "실측 지형 데이터" in html
               and "2026-53 주" in html and '"@type":"TouristAttraction"' in html and 'rel="canonical"' in html
-              and f"/og/course-{c['slug']}.png" in html and "경사 체험관" in html and "주간 실측 · API v2" in html)
+              and f"/og/course-{c['slug']}.png" in html and "경사 체험관" in html and "주간 실측 · API v2" in html
+              and 'id="ai-vs-real"' in html and "AI 평가" in html and "GenRank 근거" in html)
         if not ok:
             all_ok = False
             bad.append((c["slug"], s))
-    check("all 52 /course/:slug 200 + SSR content + JSON-LD + og:image + genrank link", all_ok, bad[:5])
+        tm = re.search(r"<title>([^<]+)</title>", html)
+        dm = re.search(r'<meta name="description" content="([^"]+)">', html)
+        om = re.search(r'<meta property="og:image" content="([^"]+)">', html)
+        titles[c["slug"]] = tm.group(1) if tm else ""
+        descs[c["slug"]] = dm.group(1) if dm else ""
+        ogs[c["slug"]] = om.group(1) if om else ""
+    check("all 52 /course/:slug 200 + SSR content + AI 대조 panel + JSON-LD + og:image + genrank link", all_ok, bad[:5])
+    check("v1.2.2 all 52 /course/:slug have unique <title>, description and og:image", len(set(titles.values())) == 52 and len(set(descs.values())) == 52 and len(set(ogs.values())) == 52 and all(ogs[c["slug"]].endswith(f"/og/course-{c['slug']}.png") for c in api_courses), (len(set(titles.values())), len(set(descs.values())), len(set(ogs.values()))))
+    check("v1.2.2 sitemap.xml lists all 52 individual /course/{slug} URLs", all(f"<loc>{BASE}/course/{c['slug']}</loc>" in sm for c in api_courses), sm.count("/course/"))
 
     # assets
     bad_assets = []
@@ -448,6 +469,71 @@ def main():
         page.goto(BASE + "/courses?q=" + urllib.parse.quote("없는산이름"), wait_until="networkidle"); page.wait_for_timeout(250)
         check("v1.2.1 mobile empty search shows empty-state with next-step links", page.locator(".empty-state").is_visible() and "찾지 못했어요" in page.inner_text(".empty-state"))
         shoot(page, "slope-v121-empty-mobile.png")
+        ctx.close()
+
+        # ---------------- v1.2.2 screenshot set + checks (AI 대조·실시간 밴드·모바일 첫 화면·빈 결과·/level·/match)
+        ctx = new_ctx({"width": 1440, "height": 900}, 1)
+        page = ctx.new_page()
+        watch(page, "V122D")
+        audit(page, "V122D", "/", shot="slope-v122-home-desktop.png")
+        box = page.locator(".ai-vs-hero").bounding_box()
+        check("v1.2.2 desktop hero contrast block visible in first viewport", page.locator(".ai-vs-hero").is_visible() and box is not None and box["y"] + box["height"] <= 900, box)
+        check("v1.2.2 desktop hero shows real AI quote + measured −34.2% · ×7.4배 + GenRank 근거", all(x in page.inner_text(".ai-vs-hero") for x in ["AI 평가", "쉬움", "−34.2%", "×7.4배", "GenRank 근거"]) and page.locator('.ai-vs-hero .ai-vs-ev[href*="genrank.com/ko-kr/e/"]').count() == 1)
+        shoot(page, "slope-v122-live-band-desktop.png", scroll_to="#genrank-live")
+        check("v1.2.2 live band rendered on home: 5 rows with measured slope + GenRank 근거 links", page.locator("#genrank-live .live-row").count() == 5 and "실측 최대" in page.inner_text("#genrank-live") and page.locator("#genrank-live .ai-vs-ev[href*='genrank.com/ko-kr/e/']").count() == 5)
+        page.evaluate("() => document.querySelector('#courses').scrollIntoView({block:'start'})"); page.wait_for_timeout(350)
+        page.screenshot(path=os.path.join(OUT, "slope-v122-home-cards-desktop.png"))
+        check("v1.2.2 home cards: 52 AI 대조 blocks with quote, GenRank 근거 link beside numbers", page.locator("#course-grid .ccard .ai-vs").count() == 52 and page.locator("#course-grid .ccard .ai-vs-ev").count() == 52)
+        page.goto(BASE + "/courses", wait_until="networkidle"); page.wait_for_timeout(300)
+        shoot(page, "slope-v122-courses-desktop.png")
+        check("v1.2.2 /courses cards each show AI 평가 vs 실제 경사", page.locator("#course-grid .ccard .ai-vs").count() == 52 and page.locator("#course-grid .ccard .ai-vs-q").count() == 52)
+        page.goto(BASE + "/course/inwangsan", wait_until="networkidle"); page.wait_for_timeout(300)
+        shoot(page, "slope-v122-course-detail-desktop.png")
+        pbox = page.locator("#ai-vs-real").bounding_box()
+        check("v1.2.2 detail AI 대조 panel visible near top with quote + −34.2% + ×7.4배 + GenRank 근거", page.locator("#ai-vs-real").is_visible() and pbox["y"] < 500 and all(x in page.inner_text("#ai-vs-real") for x in ["쉬움", "−34.2%", "×7.4배", "GenRank 근거"]), pbox)
+        page.goto(BASE + "/level", wait_until="networkidle"); page.wait_for_timeout(250)
+        shoot(page, "slope-v122-level-desktop.png")
+        page.goto(BASE + "/match", wait_until="networkidle"); page.wait_for_timeout(250)
+        shoot(page, "slope-v122-match-desktop.png")
+        ctx.close()
+
+        ctx = new_ctx({"width": 390, "height": 844}, 2, mobile=True)
+        page = ctx.new_page()
+        watch(page, "V122M")
+        audit(page, "V122M", "/", shot="slope-v122-home-mobile.png")
+        fold_ok, fold_detail = True, {}
+        for sel in ["h1", ".hero-lead", ".ai-vs-hero", ".hero-cta .btn-primary", ".hero-cta .btn-outline", "#hero-revisit"]:
+            bb = page.locator(sel).first.bounding_box()
+            fold_detail[sel] = None if bb is None else round(bb["y"] + bb["height"])
+            if bb is None or bb["y"] < 0 or bb["y"] + bb["height"] > 844:
+                fold_ok = False
+        check("v1.2.2 mobile 390×844 above the fold: h1 + one-line lead + AI 대조 block + CTA ×2 + revisit chips all within 844px", fold_ok, fold_detail)
+        check("v1.2.2 mobile hero lead is one line and revisit chips are one row", page.locator(".hero-lead").bounding_box()["height"] <= 30 and page.locator("#hero-revisit").bounding_box()["height"] <= 34, (page.locator(".hero-lead").bounding_box(), page.locator("#hero-revisit").bounding_box()))
+        check("v1.2.2 mobile hero CTA labels/hrefs = 추천 코스 보기(#courses) · 내 무릎 맞춤(/match)", page.locator(".hero-cta a").nth(0).inner_text().strip() == "추천 코스 보기" and page.locator(".hero-cta a").nth(0).get_attribute("href") == "#courses" and page.locator(".hero-cta a").nth(1).inner_text().strip() == "내 무릎 맞춤" and page.locator(".hero-cta a").nth(1).get_attribute("href") == "/match")
+        page.evaluate("() => document.querySelector('#genrank-live').scrollIntoView({block:'start'})"); page.wait_for_timeout(350)
+        page.screenshot(path=os.path.join(OUT, "slope-v122-live-band-mobile.png"))
+        check("v1.2.2 mobile live band: 5 rows, fits viewport, measured slope + GenRank 근거 visible", page.locator("#genrank-live .live-row").count() == 5 and page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth + 1") and page.locator("#genrank-live .ai-vs-ev").first.is_visible())
+        page.evaluate("() => document.querySelector('#courses').scrollIntoView({block:'start'})"); page.wait_for_timeout(350)
+        page.screenshot(path=os.path.join(OUT, "slope-v122-home-cards-mobile.png"))
+        vis_card = "#course-grid .ccard:not(.is-wx-out)"
+        card_bb = page.locator(vis_card).first.bounding_box()
+        check("v1.2.2 mobile home card: AI quote + −% · ×배 + GenRank 근거 all visible inside the card", page.locator(vis_card + " .ai-vs").first.is_visible() and page.locator(vis_card + " .ai-vs-ev").first.is_visible() and page.locator(vis_card + " .ai-vs-q").first.is_visible() and card_bb is not None and card_bb["width"] <= 354 + 1 and page.evaluate("() => { const c = document.querySelector('#course-grid .ccard:not(.is-wx-out) .ai-vs-ev'); const r = c.getBoundingClientRect(); const p = c.closest('.ccard').getBoundingClientRect(); return r.right <= p.right + 1 && r.left >= p.left - 1; }"), card_bb)
+        page.goto(BASE + "/courses", wait_until="networkidle"); page.wait_for_timeout(300)
+        shoot(page, "slope-v122-courses-mobile.png")
+        check("v1.2.2 mobile /courses: 52 cards with AI 대조 blocks, no overflow", page.locator("#course-grid .ccard .ai-vs").count() == 52 and page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth + 1"))
+        page.goto(BASE + "/course/inwangsan", wait_until="networkidle"); page.wait_for_timeout(300)
+        page.evaluate("() => { const el = document.querySelector('#ai-vs-real'); window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 74); }"); page.wait_for_timeout(350)
+        page.screenshot(path=os.path.join(OUT, "slope-v122-course-detail-ai-mobile.png"))
+        check("v1.2.2 mobile detail AI 대조 panel visible: AI quote + −34.2% + ×7.4배 + GenRank 근거", page.locator("#ai-vs-real").is_visible() and all(x in page.inner_text("#ai-vs-real") for x in ["AI 평가", "쉬움", "실제 경로 실측", "−34.2%", "×7.4배", "GenRank 근거"]))
+        page.goto(BASE + "/courses?q=" + urllib.parse.quote("없는산이름"), wait_until="networkidle"); page.wait_for_timeout(300)
+        check("v1.2.2 mobile empty search: empty state visible with 전체 코스·GenRank 링크", page.locator(".empty-state").is_visible() and "찾지 못했어요" in page.inner_text(".empty-state") and "전체 52개 코스" in page.inner_text(".empty-state"))
+        shoot(page, "slope-v122-empty-mobile.png")
+        page.goto(BASE + "/level", wait_until="networkidle"); page.wait_for_timeout(300)
+        shoot(page, "slope-v122-level-mobile.png")
+        check("v1.2.2 mobile /level renders picker (Lv.1 default), no overflow", page.locator("#level-n").inner_text() == "Lv.1" and page.locator("#lv-list .lv-item").count() == 52 and page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth + 1"))
+        page.goto(BASE + "/match", wait_until="networkidle"); page.wait_for_timeout(300)
+        shoot(page, "slope-v122-match-mobile.png")
+        check("v1.2.2 mobile /match renders form + results, no overflow", page.locator("#match-go").is_visible() and page.locator(".match-good").is_visible() and page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth + 1"))
         ctx.close()
 
         browser.close()

@@ -6,7 +6,7 @@ import { LEVEL_SYSTEM, LEVEL_RULES, FEEL_OPTS, FEEL_LABEL, courseTier, levelInfo
 export const APP_NAME = "Slope";
 export const APP_NAME_KO = "슬로프";
 export const APP_TAGLINE = "AI 추천 산 · 실제 내리막 경사 실측";
-export const VERSION = "1.2.1";
+export const VERSION = "1.2.2";
 
 // Menu order: 내 레벨 → 코스 탐색 → 내 무릎 맞춤 → 비교 → 경사 체험관 (경사 체험관 is ALWAYS last)
 export const NAV = [
@@ -103,6 +103,159 @@ export function genrankEntityLink(c, label) {
   return `<a href="${esc(genrankEntityUrl(c))}" target="_blank" rel="noopener">${esc(label || `${c.entity} GenRank 원문`)}</a>`;
 }
 
+/* --------------------------------------- "AI 평가 vs 실제 경사" (v1.2.2) */
+
+// Words that show the AI described the mountain as easy / gentle / beginner-friendly.
+const EASE_WORD_RE = /(완만|쉬움|쉬운|쉽게|가볍|부담\s*없|초보|산책|편안|수월|쉽)/;
+
+/**
+ * Pick the real AI answer text that recommended/evaluated this mountain, paired with the measured slope.
+ * Priority: ① AI model answer with an ease word (GenRank `ease`) ② first real AI answer snippet (`quotes`)
+ * ③ GenRank AI description (ease / entity_desc). Nothing is invented: every string comes from the snapshot.
+ * @returns {{kind:"answer"|"desc", source:string, text:string, tag:string, qText:string, qSlug:string}}
+ */
+export function aiEvidence(course, maxLen = 86) {
+  const ease = (course.ease || []).filter((e) => e && e.text);
+  const modelEase = ease.find((e) => e.source !== "GenRank AI 설명" && EASE_WORD_RE.test(`${prettyQuote(e.text, course)} ${(e.words || []).join(" ")}`));
+  if (modelEase) {
+    return { kind: "answer", source: modelEase.source, text: shortQuote(prettyQuote(modelEase.text, course), maxLen), tag: "쉬움·완만 평가", qText: "", qSlug: "" };
+  }
+  const q = (course.quotes || []).find((x) => x && x.snippet && cleanMarkdown(x.snippet).length > 3);
+  if (q) {
+    return { kind: "answer", source: q.model, text: shortQuote(cleanMarkdown(q.snippet), maxLen), tag: "AI 추천 답변", qText: q.q_text || "", qSlug: q.q || "" };
+  }
+  if (ease[0]) {
+    return { kind: "desc", source: ease[0].source || "GenRank AI 설명", text: shortQuote(ease[0].text, maxLen), tag: "GenRank AI 설명", qText: "", qSlug: "" };
+  }
+  return { kind: "desc", source: "GenRank AI 설명", text: shortQuote(course.entity_desc || course.entity || "", maxLen), tag: "GenRank AI 설명", qText: "", qSlug: "" };
+}
+
+/**
+ * Compact "AI 평가 vs 실제 경사" contrast block — used on every course card and in the home hero.
+ * AI answer quote (left/top) sits directly above the measured max downhill % · knee load, and the clickable
+ * "GenRank 근거" link is placed right next to those numbers.
+ */
+export function aiVsBlock(c, opts = {}) {
+  const ev = aiEvidence(c);
+  const down = Number(c.max_down_pct) || 0;
+  const hot = down >= 12;
+  const week = opts.week || "";
+  const head = opts.hero
+    ? `<div class="ai-vs-head"><span class="ai-vs-head-k">AI 평가 vs 실제 경사</span><a class="ai-vs-more" href="${courseUrl(c.slug)}">${esc(c.name)} ${ICONS.arrow}</a></div>`
+    : "";
+  const srcLabel = ev.kind === "answer" ? "AI 답변 원문" : "GenRank AI 설명";
+  return `<div class="ai-vs${opts.hero ? " ai-vs-hero" : ""}" data-slug="${esc(c.slug)}" data-ai-kind="${esc(ev.kind)}">${head}
+      <div class="ai-vs-ai">
+        <span class="ai-vs-k">AI 평가</span>
+        <p class="ai-vs-q">“${esc(ev.text)}”</p>
+        <span class="ai-vs-src">${esc(ev.source)} · ${srcLabel}${week ? ` · ${esc(week)}` : ""}</span>
+      </div>
+      <div class="ai-vs-real">
+        <span class="ai-vs-k">실제 경사</span>
+        <p class="ai-vs-n"><strong class="${hot ? "is-hot" : "is-safe"}">−${fmt(down)}%</strong><span class="ai-vs-dot">·</span><strong>×${fmt(c.knee_load_ratio)}배</strong></p>
+        <a class="ai-vs-ev" href="${esc(genrankEntityUrl(c))}" target="_blank" rel="noopener" title="${esc(c.entity)} GenRank.com 원문">GenRank 근거</a>
+      </div>
+    </div>`;
+}
+
+/** Full-width "AI 평가 vs 실제 경사" panel for the course detail page. */
+export function aiVsPanel(c, meta) {
+  const ev = aiEvidence(c, 170);
+  const down = Number(c.max_down_pct) || 0;
+  const deg = angleOf(down);
+  const hot = down >= 12;
+  const week = meta.week_label;
+  const srcLabel = ev.kind === "answer" ? "AI 답변 원문" : "GenRank AI 설명";
+  const qLine = ev.qSlug
+    ? `<a class="ai-vs-qlink" href="${esc(genrankQuestionUrl(ev.qSlug))}" target="_blank" rel="noopener">“${esc(ev.qText || ev.qSlug)}” 질문 답변 ${ICONS.link}</a>`
+    : `<span>GenRank ${esc(week)} 측정</span>`;
+  return `<div class="ai-vs-panel" id="ai-vs-real" data-slug="${esc(c.slug)}" data-ai-kind="${esc(ev.kind)}">
+      <div class="ai-vs-big">
+        <div class="ai-vs-big-ai">
+          <span class="ai-vs-k">AI 평가 · ${esc(ev.tag)}</span>
+          <blockquote class="ai-vs-big-q">“${esc(ev.text)}”</blockquote>
+          <span class="ai-vs-src">${esc(ev.source)} · ${srcLabel} · ${esc(week)}</span>
+          ${qLine ? `<span class="ai-vs-qline">${qLine}</span>` : ""}
+        </div>
+        <div class="ai-vs-big-vs" aria-hidden="true">vs</div>
+        <div class="ai-vs-big-real ${hot ? "is-hot" : "is-cool"}">
+          <span class="ai-vs-k">실제 경로 실측</span>
+          <p class="ai-vs-big-n"><strong>−${fmt(down)}%</strong><small>경사각 ${fmt(deg)}°</small></p>
+          <p class="ai-vs-big-sub">무릎 하중 <strong>×${fmt(c.knee_load_ratio)}배</strong> · ${c.window_m}m 지속 구간 평균</p>
+          <a class="ai-vs-big-ev" href="${esc(genrankEntityUrl(c))}" target="_blank" rel="noopener">${esc(c.entity)} GenRank 근거 ${ICONS.link}</a>
+        </div>
+      </div>
+    </div>`;
+}
+
+/** Map a live GenRank ranking name (e.g. 설악산) to this site's measured courses. */
+export function coursesForLiveEntity(courses, name) {
+  const n = String(name || "").replace(/\s+/g, "").trim();
+  if (!n) return [];
+  return courses.filter((c) => {
+    const hay = [c.entity, c.entity_slug, c.name, c.short].filter(Boolean).map((s) => String(s).replace(/\s+/g, ""));
+    return hay.some((h) => h === n || h.startsWith(n) || h.includes(n));
+  });
+}
+
+/**
+ * Live GenRank API v2 TOP 5 band — rendered from the runtime API response (getLiveRankingsCached → /api/genrank/live data).
+ * `live` = { ok, source, week_start, week_label, rankings:[{rank,name,slug,score,previous_rank}] }.
+ * When the live call failed (or no key) it falls back to the snapshot's own GenRank ranks and says so.
+ */
+export function liveBand(snapshot, live) {
+  const meta = snapshot.meta;
+  const isLive = !!(live && live.ok && (live.rankings || []).length);
+  const src = isLive ? live.source : "snapshot";
+  const week = isLive ? (live.week_label || weekLabelFallback(live.week_start)) : meta.week_label;
+  const rows = isLive
+    ? live.rankings.slice(0, 5)
+    : snapshot.courses.slice().sort((a, b) => a.rank - b.rank).slice(0, 5).map((c) => ({ rank: c.rank, name: c.entity, score: c.score, previous_rank: c.prev_rank }));
+  const srcLabel = isLive ? ({ live: "실시간 응답", cache: "캐시(1시간)", memory: "캐시(1시간)" }[src] || "실시간 응답") : "스냅샷";
+  const checked = isLive && live.checked_at ? String(live.checked_at).slice(0, 16).replace("T", " ") + " UTC" : "";
+  const items = rows.map((r) => {
+    const mine = coursesForLiveEntity(snapshot.courses, r.name);
+    const steep = mine.slice().sort((a, b) => b.max_down_pct - a.max_down_pct)[0];
+    const delta = r.previous_rank == null || r.previous_rank === r.rank ? "전주와 동일" : `전주 ${r.previous_rank}위`;
+    const scoreTxt = r.score != null ? `${fmt(r.score, 1)}점 · ${delta}` : delta;
+    const real = steep
+      ? `<span class="live-real ${steep.max_down_pct >= 12 ? "is-hot" : "is-safe"}">실측 최대 <strong>−${fmt(steep.max_down_pct)}%</strong> · <strong>×${fmt(steep.knee_load_ratio)}배</strong></span><a class="live-go" href="${courseUrl(steep.slug)}">${esc(steep.name)}${mine.length > 1 ? ` 외 ${mine.length - 1}코스` : ""} ${ICONS.arrow}</a><a class="ai-vs-ev" href="${esc(genrankEntityUrl(steep))}" target="_blank" rel="noopener">GenRank 근거</a>`
+      : `<span class="live-real muted">분석 중인 코스 아님</span><a class="ai-vs-ev" href="${esc(`${GENRANK_WEB}/e/${encodeURIComponent(r.slug || r.name)}`)}" target="_blank" rel="noopener">GenRank 근거</a>`;
+    return `<li class="live-row" data-rank="${r.rank}" data-name="${esc(r.name)}">
+        <span class="live-rank">${r.rank}</span>
+        <span class="live-name">${esc(r.name)}</span>
+        <span class="live-score">${esc(scoreTxt)}</span>
+        ${real}
+      </li>`;
+  }).join("\n");
+  return `<section class="wrap section live-band-section" id="genrank-live" data-live="${esc(src)}">
+  <div class="panel live-band">
+    <div class="panel-head panel-head-plain">
+      <h2>실시간 GenRank AI 추천 TOP 5 vs 실제 경사 <small>GenRank API v2 · ${esc(week)} · ${esc(srcLabel)}${checked ? ` · ${esc(checked)}` : ""}</small></h2>
+      <a class="mini-btn" href="/api/genrank/live">/api/genrank/live JSON</a>
+    </div>
+    <ol class="live-list">
+${items}
+    </ol>
+    <p class="live-note">${isLive
+      ? `이 목록은 페이지 요청 시 <strong>GenRank API v2</strong> <code>GET /v2/categories/places-travel-mountains/rankings?language=ko&amp;limit=5</code> 응답을 그대로 읽어 렌더한 값입니다. 응답은 Worker 캐시(<code>genrank-live-v1/{week_start}</code> · 1시간)에 저장되고, 새 측정 주(<code>week_start</code>)가 올라오면 캐시 키가 바뀌어 자동으로 다시 읽습니다. 주간 Cron(월·목 06:00 KST)도 같은 호출로 캐시를 미리 갱신합니다.`
+      : `지금은 실시간 GenRank 응답을 불러오지 못해(${esc(liveErrorText(live && live.error))}) ${esc(meta.week_label)} 스냅샷 순위로 표시합니다. 응답이 돌아오면 이 자리에 실시간 TOP 5가 바로 반영됩니다.`}</p>
+  </div>
+</section>`;
+}
+
+function weekLabelFallback(weekStart) {
+  return weekStart ? `${String(weekStart).slice(0, 4)} · ${String(weekStart)} 측정` : "";
+}
+
+function liveErrorText(err) {
+  const e = String(err || "").trim();
+  if (!e || e === "not_configured") return "API 키 없음";
+  if (e === "timeout") return "응답 시간 초과";
+  if (e === "freshness_unavailable") return "GenRank 상태 확인 실패";
+  return e;
+}
+
 function downStr(d) {
   const v = Number(d) || 0;
   return v < 0.05 ? "0.0%" : `−${fmt(v)}%`;
@@ -166,9 +319,11 @@ export function clientData(snapshot, base, weather = null) {
     },
     courses: snapshot.courses.map((c) => {
       const w = weatherFor(weather, c.slug);
+      const ev = aiEvidence(c);
       return {
         slug: c.slug, name: c.name, short: c.short, region: c.region, entity: c.entity,
         rank: c.rank, total: c.total, score: c.score, desc: c.entity_desc, gr: genrankEntityUrl(c),
+        aiQ: ev.text, aiSrc: ev.source, aiKind: ev.kind,
         week: snapshot.meta.week_label,
         down: c.max_down_pct, avg: c.avg_grade_pct, gain: c.gain_m, loss: c.loss_m, dist: c.dist_km,
         minE: c.min_ele_m, maxE: c.max_ele_m, ratio: c.knee_load_ratio, risk: c.risk,
@@ -230,7 +385,7 @@ ${noindex ? '<meta name="robots" content="noindex">' : '<meta name="robots" cont
 <meta name="theme-color" content="#FFFFFF">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="/vendor/fonts/PretendardVariable.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/styles.css?v=17">
+<link rel="stylesheet" href="/styles.css?v=18">
 ${ld}
 </head>
 <body class="page-${esc(page)}">
@@ -242,7 +397,7 @@ ${content}
 </main>
 ${footer(snapshot, freshLine)}
 ${scriptData ? `<script type="application/json" id="slope-data">${scriptData}</script>` : ""}
-<script src="/app.js?v=17" defer></script>
+<script src="/app.js?v=18" defer></script>
 </body>
 </html>`;
 }
@@ -337,11 +492,12 @@ export function courseCard(c, wx = null, week = "") {
       <span class="ccard-sep">·</span>
       ${wxTag(w)}
     </div>
-    <dl class="ccard-metrics">
+    <dl class="ccard-metrics ccard-metrics-slim">
       <div><dt>평균 경사도</dt><dd>${fmt(c.avg_grade_pct)}%</dd></div>
-      <div><dt>최대 경사</dt><dd class="${hot ? "is-hot" : "is-safe"}">${fmt(down)}%</dd></div>
-      <div class="ccard-ratio"><dt>무릎 하중</dt><dd>${fmt(c.knee_load_ratio)}배</dd></div>
+      <div><dt>하산 거리</dt><dd>${fmt(c.dist_km)}km</dd></div>
+      <div><dt>${gradeLabel(c)} 예상</dt><dd>${etaText(c.rt_min)}</dd></div>
     </dl>
+    ${aiVsBlock(c, { week })}
     <div class="ccard-foot">
       <span class="ccard-rank"><a href="${esc(genrankEntityUrl(c))}" target="_blank" rel="noopener" title="${esc(c.entity)} GenRank.com 원문">GenRank ${c.rank}위</a>${week ? `<span class="ccard-week"> · ${esc(week)}</span>` : ""}</span>
       <button type="button" class="icon-btn js-save" data-slug="${esc(c.slug)}" aria-label="${esc(c.name)} 저장" title="저장" aria-pressed="false">${ICONS.bookmark}</button>
@@ -356,7 +512,7 @@ function sortedRecommended(courses) {
 
 /* -------------------------------------------------------------------- home */
 
-export function renderHome(snapshot, fresh, base, weather = null) {
+export function renderHome(snapshot, fresh, base, weather = null, live = null) {
   const meta = snapshot.meta;
   const courses = snapshot.courses;
   const hook = courses.find((c) => c.slug === "inwangsan") || courses.find((c) => c.slug === meta.top_reversal[0]) || courses[0];
@@ -402,11 +558,17 @@ export function renderHome(snapshot, fresh, base, weather = null) {
     <div class="hero-copy">
       <p class="hero-badge"><i aria-hidden="true"></i>내리막 경사 실측 검증 서비스</p>
       <h1>AI가 가볍다고 한 산,<br>실제 내리막 각도는?</h1>
-      <p class="hero-lead">등산 나서기 전 주말 아침, 다녀온 산으로 내 산행 레벨을 정하고 — 오늘 내 무릎과 날씨로 비·젖은 산을 뺀, 실제 내리막 경사가 무리 없는 산을 찾아보세요.</p>
+      <p class="hero-lead">AI 추천과 실제 내리막 경사, 오늘 내 무릎·날씨로 고르세요.</p>
+      ${aiVsBlock(hook, { hero: true, week: meta.week_label })}
       <div class="hero-cta">
-        <a class="btn btn-primary btn-lg" href="/level">내 레벨 측정하기</a>
-        <a class="btn btn-outline btn-lg" href="/courses">코스 찾기</a>
+        <a class="btn btn-primary btn-lg" href="#courses">추천 코스 보기</a>
+        <a class="btn btn-outline btn-lg" href="/match">내 무릎 맞춤</a>
       </div>
+      <p class="hero-revisit" id="hero-revisit" aria-label="재방문 이유">
+        <span class="revisit-chip">날씨 30분 갱신</span>
+        <span class="revisit-chip">GenRank 주간 변동</span>
+        <span class="revisit-chip">측정 주 ${esc(meta.week_label)}</span>
+      </p>
       <p class="hero-flow">오늘 내 무릎·날씨로 갈 수 있는 산: <a href="#courses">추천 코스</a> → <a href="${courseUrl(hook.slug)}">코스 상세</a>에서 <strong>다녀왔어요</strong> → <a href="/compare">비교</a> · <a href="#wx-excluded">날씨 제외 확인</a></p>
       <dl class="hero-stats">
         <div><dt>${courses.length} 코스</dt><dd>검증 완료 코스</dd></div>
@@ -436,6 +598,8 @@ export function renderHome(snapshot, fresh, base, weather = null) {
     <a class="btn btn-primary" href="/level">내 레벨 측정하기</a>
   </div>
 </section>
+
+${liveBand(snapshot, live)}
 
 <section class="wrap section" id="level-rec-section" hidden>
   <div class="section-head">
@@ -753,6 +917,10 @@ export function renderCourse(snapshot, course, fresh, base, allCourses, weather 
   </div>
 </section>
 
+<section class="wrap detail-ai">
+  ${aiVsPanel(c, meta)}
+</section>
+
 <section class="wrap detail-main">
   <div class="detail-col">
     <div class="panel profile-panel" id="profile">
@@ -795,10 +963,6 @@ export function renderCourse(snapshot, course, fresh, base, allCourses, weather 
           <span class="q-tag">AI의 말</span>
           <p>“${esc(aiBest ? shortQuote(prettyQuote(aiBest.text, c), 110) : shortQuote(c.entity_desc, 110))}”</p>
           <span class="v-src">${aiBest ? esc(aiBest.source) + " · " + esc(meta.week_label) : "GenRank AI 요약 · " + esc(meta.week_label)}</span>
-        </div>
-        <div class="verdict-grid">
-          <div class="verdict verdict-ai"><span class="v-k">AI 추천 한 줄</span><p class="v-ai">“${esc(aiBest ? shortQuote(prettyQuote(aiBest.text, c), 90) : shortQuote(c.entity_desc, 90))}”</p></div>
-          <div class="verdict verdict-real ${hot ? "is-hot" : "is-cool"}"><span class="v-k">실제 경로에서 잰 값</span><p class="v-real">최대 내리막 <strong>−${fmt(down)}%</strong> <small>(${fmt(deg)}°)</small></p></div>
         </div>
       </div>
       <div class="panel">

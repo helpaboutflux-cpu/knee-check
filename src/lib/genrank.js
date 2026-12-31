@@ -5,7 +5,7 @@ const GENRANK_BASE = "https://www.genrank.com/api/v2";
 const FRESH_TTL_MS = 60 * 60 * 1000; // 1 hour
 const FAIL_TTL_MS = 2 * 60 * 1000;   // 2 minutes on failure
 const TIMEOUT_MS = 4500;
-const UA = "Slope/1.2.1 (https://knee-check.helpaboutflux.workers.dev)";
+const UA = "Slope/1.2.2 (https://knee-check.helpaboutflux.workers.dev)";
 
 let mem = { at: 0, value: null };
 
@@ -124,21 +124,82 @@ export async function fetchLiveRankings(env, limit = 5) {
   }
 }
 
+const LIVE_KEY_PREFIX = "https://knee-check.internal/genrank-live-v1";
+const LIVE_TTL_MS = 60 * 60 * 1000;      // 1 hour for a successful live rankings response
+const LIVE_FAIL_TTL_MS = 2 * 60 * 1000;  // 2 minutes after a failed call
+let liveMem = { key: "", at: 0, value: null };
+
+/** Test hook: clear the per-isolate live rankings memory. */
+export function _resetLiveMemory() { liveMem = { key: "", at: 0, value: null }; }
+
+/**
+ * Live rankings used by the page (home "실시간 GenRank AI 추천 TOP 5" band).
+ * Order: per-isolate memory (1h) → Cache API key `${LIVE_KEY_PREFIX}:${week_start}` → GET /v2/categories/places-travel-mountains/rankings?limit=5.
+ * The cache key contains week_start: when /runs reports a new completed measurement week, the key changes and the
+ * rankings are re-read automatically. The weekly Cron also writes the new week's entry through this same function.
+ * Never throws: failures return { ok:false, error } and the page falls back to the snapshot ranking.
+ */
+export async function getLiveRankingsCached(env, ctx, weekHint, limit = 5) {
+  if (!(env && env.GENRANK_API_KEY)) return { ok: false, configured: false, error: "not_configured", source: "none", rankings: [] };
+  const week = String(weekHint || "latest");
+  const key = `${LIVE_KEY_PREFIX}:${week}`;
+  const now = Date.now();
+  if (liveMem.value && liveMem.key === key && now - liveMem.at < (liveMem.value.ok ? LIVE_TTL_MS : LIVE_FAIL_TTL_MS)) {
+    return { ...liveMem.value, source: liveMem.value.ok ? "memory" : liveMem.value.source };
+  }
+  const cache = (typeof caches !== "undefined" && caches.default) ? caches.default : null;
+  if (cache) {
+    try {
+      const hit = await cache.match(key);
+      if (hit) {
+        const cached = await hit.json();
+        if (cached && cached.ok && (!weekHint || String(cached.week_start) === String(weekHint))) {
+          liveMem = { key, at: now, value: cached };
+          return { ...cached, source: "cache" };
+        }
+      }
+    } catch { /* ignore cache errors */ }
+  }
+  const live = await fetchLiveRankings(env, limit);
+  if (!live.ok) {
+    liveMem = { key, at: now, value: { ...live, ok: false } };
+    return live;
+  }
+  const value = { ...live, cached_at: new Date().toISOString() };
+  liveMem = { key, at: now, value };
+  if (cache) {
+    try {
+      const put = (k, maxAge) => cache.put(k, new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json", "Cache-Control": `max-age=${maxAge}` } }));
+      const jobs = [put(`${LIVE_KEY_PREFIX}:${value.week_start || week}`, LIVE_TTL_MS / 1000)];
+      if (value.week_start && String(value.week_start) !== week) jobs.push(put(key, 600));
+      const p = Promise.all(jobs);
+      if (ctx && ctx.waitUntil) ctx.waitUntil(p.catch(() => {})); else await p.catch(() => {});
+    } catch { /* ignore cache errors */ }
+  }
+  return value;
+}
+
 const CRON_KEY = "https://knee-check.internal/genrank-cron-v1";
 
 /**
- * Weekly Cron (wrangler.toml [triggers] crons): checks GenRank API v2 /runs for a new completed week and
- * records the result in the Cache API so the next Worker build / deploy can pick it up.
+ * Weekly Cron (wrangler.toml [triggers] crons = ["0 21 * * 1", "0 21 * * 4"] → Mon/Thu 06:00 KST):
+ *  1) GET /v2/runs?language=ko&weeks=2 → detect the latest completed week and whether it is newer than the snapshot
+ *  2) GET /v2/categories/places-travel-mountains/rankings?language=ko&limit=5 through getLiveRankingsCached() with the
+ *     new week_start as cache key → refreshes the Cache API entry the home page reads
+ *  3) records the status in Cache API (genrank-cron-v1) → exposed as /api/health last_cron_check
  */
-export async function runScheduledCheck(env, snapshotMeta) {
+export async function runScheduledCheck(env, snapshotMeta, ctx = null) {
   const at = new Date().toISOString();
   const runs = await fetchRunsLive(env);
   const snapWeek = snapshotMeta?.week_start || null;
+  const weekHint = runs.latest_week_start || snapWeek;
+  const live = runs.ok ? await getLiveRankingsCached(env, ctx, weekHint, 5) : { ok: false, error: runs.error || "runs_failed" };
   const status = {
     at, ok: !!runs.ok, source: runs.source, latest_week_start: runs.latest_week_start || null,
     latest_week_label: runs.latest_week_label || null, snapshot_week_start: snapWeek,
     snapshot_week_label: snapshotMeta?.week_label || null,
     update_available: !!(runs.ok && runs.latest_week_start && snapWeek && String(runs.latest_week_start) > String(snapWeek)),
+    live_cache: { ok: !!live.ok, source: live.source || null, week_start: live.week_start || null, week_label: live.week_label || null, count: (live.rankings || []).length },
     error: runs.error || null,
   };
   try {

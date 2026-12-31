@@ -1,4 +1,4 @@
-// Unit + SSR tests for Slope (슬로프) v1.2.1 — run: node scripts/test_unit.mjs
+// Unit + SSR tests for Slope (슬로프) v1.2.2 — run: node scripts/test_unit.mjs
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -102,7 +102,7 @@ await t("match: SSR page renders both section headings and segmented controls", 
 // ---------------------------------------------------------------- SSR pages
 await t("render: home hero, stats, filter chips, no fake placeholder elements", () => {
   const html = render.renderHome(snap, FRESH, BASE);
-  for (const s of ["AI가 가볍다고 한 산,", "실제 내리막 각도는?", "내리막 경사 실측 검증 서비스", "코스 찾기", "경사 체험관", "추천 하산 코스", "무릎 안전", "주의 필요", "도전 코스", "주간 실측 · API v2", "50", "/assets/hero.webp"]) assert.ok(html.includes(s), s);
+  for (const s of ["AI가 가볍다고 한 산,", "실제 내리막 각도는?", "내리막 경사 실측 검증 서비스", "추천 코스 보기", "내 무릎 맞춤", "경사 체험관", "추천 하산 코스", "무릎 안전", "주의 필요", "도전 코스", "주간 실측 · API v2", "50", "/assets/hero.webp"]) assert.ok(html.includes(s), s);
   assert.ok(html.includes(`${snap.courses.length - 1 >= 50 ? "52" : snap.courses.length} 코스`) || html.includes("52 코스"));
   assert.ok(!html.includes("김등산"), "no fake profile");
   assert.ok(!html.includes("2024.10.12"), "no fake date");
@@ -148,7 +148,7 @@ await t("render: client data JSON is safe (no raw </script) and has 52 courses",
   assert.ok(!j.includes("</script"));
   const d = JSON.parse(j);
   assert.equal(d.courses.length, 52);
-  assert.equal(d.meta.version, "1.2.1");
+  assert.equal(d.meta.version, "1.2.2");
 });
 
 // ---------------------------------------------------------------- genrank / worker
@@ -196,7 +196,7 @@ await t("worker: exports fetch + scheduled, routes render and key values never a
     assert.equal(res.status, 200, p);
     const body = await res.text();
     assert.ok(!body.includes("super-secret-should-not-leak"), "secret leaked at " + p);
-    if (p.startsWith("/api/health")) { const j = JSON.parse(body); assert.equal(j.app, "slope"); assert.equal(j.version, "1.2.1"); assert.equal(j.courses, 52); assert.equal(j.api_key_configured, true); }
+    if (p.startsWith("/api/health")) { const j = JSON.parse(body); assert.equal(j.app, "slope"); assert.equal(j.version, "1.2.2"); assert.equal(j.courses, 52); assert.equal(j.api_key_configured, true); }
     if (p.startsWith("/api/weather")) { const j = JSON.parse(body); assert.equal(j.ok, true); assert.equal(j.available, false); assert.equal(j.excluded_count, 0); }
   }
   const nf = await worker.fetch(new Request(BASE + "/course/no-such-course"), env, { waitUntil() {} });
@@ -416,6 +416,155 @@ await t("v1.2.1 weather: slow upstream (timeout) → safe fallback message, noth
 await t("v1.2.1 docs: README covers local run, env vars, API endpoint table, GenRank API v2, deploy, tests, QA screenshots", () => {
   const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
   for (const s of ["로컬 실행", "npm install", "npm run dev", "cp .dev.vars.example .dev.vars", "환경변수", "GENRANK_API_KEY", "SITE_BASE", "/api/health", "/api/weather", "/api/freshness", "/api/genrank/runs", "/api/genrank/live", "/api/courses", "/api/course/{slug}", "/v2/runs?language=ko&weeks=2", "wrangler deploy", "npm test", "npm run qa", "docs/screenshots/", "390×844", "1440×900"]) assert.ok(readme.includes(s), s);
+});
+
+// ---------------------------------------------------------------- v1.2.2: AI 평가 vs 실제 경사, live rankings cache, hero, detail
+await t("v1.2.2 aiEvidence: real AI answer text for every course, nothing raw (no ** or |), honest source label", () => {
+  let answer = 0, desc = 0;
+  for (const c of snap.courses) {
+    const ev = render.aiEvidence(c);
+    assert.ok(ev.text && ev.text.length >= 4, c.slug + " empty");
+    assert.ok(!ev.text.includes("**") && !ev.text.includes("|") && !ev.text.includes("\\~"), c.slug + " raw markdown: " + ev.text);
+    assert.ok(ev.kind === "answer" || ev.kind === "desc", c.slug + " kind");
+    assert.ok(ev.source && ev.source.length >= 2, c.slug + " source");
+    if (ev.kind === "answer") answer++; else desc++;
+  }
+  assert.ok(answer >= 30, "most courses carry a real AI answer quote: " + answer);
+  assert.ok(desc >= 1, "courses without a model quote fall back to the GenRank AI description");
+  const inw = render.aiEvidence(snap.courses.find((c) => c.slug === "inwangsan"));
+  assert.equal(inw.kind, "answer"); assert.equal(inw.source, "Naver AI Briefing"); assert.ok(inw.text.includes("쉬움"), inw.text);
+  const seor = render.aiEvidence(snap.courses.find((c) => c.slug === "seoraksan-wongeumseong") || snap.courses.find((c) => c.slug === "seoraksan-gwongeumseong"));
+  assert.equal(seor.kind, "desc"); assert.equal(seor.source, "GenRank AI 설명");
+});
+await t("v1.2.2 SSR cards: all 52 home/courses cards carry the AI 평가 vs 실제 경사 block + GenRank 근거 link next to the numbers", () => {
+  for (const [name, html] of [["home", render.renderHome(snap, FRESH, BASE)], ["courses", render.renderCourses(snap, FRESH, BASE, "")]]) {
+    assert.equal((html.match(/class="ai-vs(?: ai-vs-hero)?" data-slug=/g) || []).length >= 52, true, name + " ai-vs blocks");
+    assert.ok((html.match(/class="ai-vs-ev"/g) || []).length >= 52, name + " GenRank 근거 links");
+    assert.ok((html.match(/class="ai-vs-q"/g) || []).length >= 52, name + " AI quote lines");
+    const inw = render.courseCard(snap.courses.find((c) => c.slug === "inwangsan"), null, "2026-53 주");
+    assert.ok(inw.includes("AI 평가") && inw.includes("실제 경사") && inw.includes("−34.2%") && inw.includes("×7.4배"));
+    assert.ok(inw.includes("쉬움"), "the AI quote is the real answer text");
+    assert.ok(/class="ai-vs-real">\s*<span class="ai-vs-k">실제 경사<\/span>\s*<p class="ai-vs-n">.*−34\.2%.*×7\.4배.*<\/p>\s*<a class="ai-vs-ev" href="https:\/\/www\.genrank\.com\/ko-kr\/e\//.test(inw), "GenRank link sits in the same row as the measured numbers");
+  }
+});
+await t("v1.2.2 SSR home hero: short lead + contrast block + immediate actions + revisit chips above the fold", () => {
+  const home = render.renderHome(snap, FRESH, BASE);
+  const hero = home.match(/<section class="hero">[\s\S]*?<section class="wrap level-strip"/)[0];
+  for (const s of ["ai-vs-hero", "AI 평가 vs 실제 경사", "추천 코스 보기", "내 무릎 맞춤", "hero-revisit", "날씨 30분 갱신", "GenRank 주간 변동", "측정 주 2026-53 주", "−34.2%", "×7.4배", "GenRank 근거"]) assert.ok(hero.includes(s), s);
+  // order inside the hero copy: h1 → lead → contrast → CTA → revisit chips
+  const copy = hero.match(/<div class="hero-copy">[\s\S]*?<div class="hero-visual">/)[0];
+  const idx = ["<h1>", "hero-lead", "ai-vs-hero", "hero-cta", "hero-revisit"].map((s) => copy.indexOf(s));
+  assert.ok(idx.every((v, i) => v > 0 && (i === 0 || v > idx[i - 1])), "hero order " + idx.join(","));
+  const lead = copy.match(/<p class="hero-lead">([^<]+)<\/p>/)[1];
+  assert.ok(lead.length <= 48, "lead is one short line: " + lead.length);
+});
+await t("v1.2.2 SSR detail: AI 평가 vs 실제 경사 panel at top (quote + −% + ×배 + GenRank 근거), old verdict grid removed", () => {
+  const c = snap.courses.find((x) => x.slug === "inwangsan");
+  const html = render.renderCourse(snap, c, FRESH, BASE, snap.courses);
+  assert.ok(html.includes('id="ai-vs-real"'));
+  const panel = html.match(/<div class="ai-vs-panel" id="ai-vs-real"[\s\S]*?<\/section>/)[0];
+  for (const s of ["AI 평가", "AI 답변 원문", "쉬움", "실제 경로 실측", "−34.2%", "경사각 18.9°", "×7.4배", "GenRank 근거", "genrank.com/ko-kr/e/"]) assert.ok(panel.includes(s), s);
+  assert.ok(html.indexOf('id="ai-vs-real"') < html.indexOf('id="profile"'), "panel sits before the profile");
+  assert.ok(!html.includes("verdict-grid"), "duplicate verdict grid removed");
+  for (const sl of ["seoraksan-gwongeumseong", "jirisan", "achasan"]) {
+    const cc = snap.courses.find((x) => x.slug === sl);
+    const h = render.renderCourse(snap, cc, FRESH, BASE, snap.courses);
+    assert.ok(h.includes('id="ai-vs-real"') && h.includes("GenRank 근거"), sl);
+  }
+});
+await t("v1.2.2 liveBand: renders live GenRank API v2 TOP 5 with measured slope and falls back to snapshot honestly", () => {
+  const live = {
+    ok: true, source: "live", week_start: "2026-12-27", week_label: "2026-53 주", checked_at: "2026-12-31T16:46:31.127Z", total: 224,
+    rankings: [
+      { rank: 1, name: "설악산", slug: "설악산", score: 176.1631, previous_rank: 1 },
+      { rank: 2, name: "아차산", slug: "아차산", score: 139.5509, previous_rank: 2 },
+      { rank: 3, name: "북한산", slug: "북한산", score: 121.0889, previous_rank: 4 },
+      { rank: 4, name: "덕유산", slug: "덕유산", score: 105.8253, previous_rank: 3 },
+      { rank: 5, name: "한라산", slug: "한라산", score: 87.7907, previous_rank: 5 },
+    ],
+  };
+  const band = render.liveBand(snap, live);
+  assert.ok(band.includes('id="genrank-live"') && band.includes('data-live="live"'));
+  assert.equal((band.match(/class="live-row"/g) || []).length, 5);
+  for (const s of ["실시간 응답", "2026-53 주", "설악산", "−61.4%", "×7.7배", "아차산", "북한산", "한라산", "전주 4위", "genrank-live-v1", "week_start", "cron", "GenRank 근거", "/course/seoraksan-gwongeumseong", "/api/genrank/live"]) assert.ok(band.toLowerCase().includes(s.toLowerCase()), s);
+  const home = render.renderHome(snap, FRESH, BASE, null, live);
+  assert.ok(home.includes('data-live="live"') && home.includes("실시간 GenRank AI 추천 TOP 5"));
+  const fb = render.liveBand(snap, { ok: false, error: "timeout" });
+  assert.ok(fb.includes('data-live="snapshot"') && fb.includes("스냅샷 순위") && fb.includes("응답 시간 초과") && fb.includes("스냅샷"));
+  assert.equal((fb.match(/class="live-row"/g) || []).length, 5);
+  assert.ok(fb.includes("아차산") && fb.includes("−47.2%") && fb.includes("스냅샷"), "snapshot top 5 by GenRank rank with measured slope");
+});
+await t("v1.2.2 genrank cache: getLiveRankingsCached stores by week_start, reuses memory, re-reads when the week changes", async () => {
+  genrank._resetLiveMemory();
+  const calls = [];
+  const orig = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), auth: init.headers.Authorization });
+    const wk = String(url).includes("limit=5") ? (globalThis.__wk || "2026-12-27") : "2026-12-27";
+    return new Response(JSON.stringify({ week_start: wk, total: 224, methodology_version: "7.3", rankings: [1, 2, 3, 4, 5].map((i) => ({ rank: i, name: ["설악산", "아차산", "북한산", "덕유산", "한라산"][i - 1], slug: "x", score: 200 - i, previous_rank: i })) }), { status: 200, headers: { "X-Quota-Remaining": "880" } });
+  };
+  try {
+    const a = await genrank.getLiveRankingsCached({ GENRANK_API_KEY: "k" }, null, "2026-12-27", 5);
+    assert.equal(a.ok, true); assert.equal(a.source, "live"); assert.equal(a.week_label, "2026-53 주"); assert.equal(a.rankings.length, 5);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, "https://www.genrank.com/api/v2/categories/places-travel-mountains/rankings?language=ko&limit=5&offset=0");
+    assert.equal(calls[0].auth, "Bearer k");
+    const b = await genrank.getLiveRankingsCached({ GENRANK_API_KEY: "k" }, null, "2026-12-27", 5);
+    assert.equal(b.source, "memory"); assert.equal(calls.length, 1, "memory cache hit does not refetch");
+    globalThis.__wk = "2027-01-03";
+    const c = await genrank.getLiveRankingsCached({ GENRANK_API_KEY: "k" }, null, "2027-01-03", 5);
+    assert.equal(c.ok, true); assert.equal(c.week_start, "2027-01-03"); assert.equal(calls.length, 2, "a new week_start re-reads the live rankings");
+    const d = await genrank.getLiveRankingsCached({}, null, "2027-01-03", 5);
+    assert.equal(d.ok, false); assert.equal(d.error, "not_configured");
+    // failure path is honest and does not throw
+    genrank._resetLiveMemory();
+    globalThis.fetch = async () => new Response("nope", { status: 500 });
+    const e = await genrank.getLiveRankingsCached({ GENRANK_API_KEY: "k" }, null, "2027-01-10", 5);
+    assert.equal(e.ok, false); assert.ok(String(e.error).includes("genrank_500"));
+  } finally { globalThis.fetch = orig; delete globalThis.__wk; genrank._resetLiveMemory(); }
+});
+await t("v1.2.2 genrank cron: runScheduledCheck also refreshes the live rankings cache for the latest week", async () => {
+  genrank._resetLiveMemory();
+  const calls = [];
+  const orig = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), auth: init.headers.Authorization });
+    if (String(url).includes("/runs")) return new Response(JSON.stringify({ runs: [{ week_start: "2027-01-03", status: "completed", language: "ko", methodology_version: "7.3" }] }), { status: 200 });
+    return new Response(JSON.stringify({ week_start: "2027-01-03", total: 224, methodology_version: "7.3", rankings: [{ rank: 1, name: "설악산", slug: "설악산", score: 170, previous_rank: 1 }] }), { status: 200 });
+  };
+  try {
+    const cron = await genrank.runScheduledCheck({ GENRANK_API_KEY: "test-key" }, snap.meta, null);
+    assert.equal(cron.ok, true);
+    assert.equal(cron.update_available, true);
+    assert.equal(cron.live_cache.ok, true);
+    assert.equal(cron.live_cache.week_start, "2027-01-03");
+    assert.equal(cron.live_cache.count, 1);
+    assert.ok(calls.some((c) => c.url.includes("/categories/places-travel-mountains/rankings?language=ko&limit=5")));
+    assert.ok(calls.every((c) => c.auth === "Bearer test-key"));
+  } finally { globalThis.fetch = orig; genrank._resetLiveMemory(); }
+});
+await t("v1.2.2 SEO: 52 course pages have unique title, description and og:image; sitemap lists every /course/{slug}", () => {
+  const titles = new Set(), descs = new Set(), ogs = new Set();
+  const sm = render.renderSitemap(snap, BASE);
+  for (const c of snap.courses) {
+    const html = render.renderCourse(snap, c, FRESH, BASE, snap.courses);
+    const title = html.match(/<title>([^<]+)<\/title>/)[1];
+    const desc = html.match(/<meta name="description" content="([^"]+)">/)[1];
+    const og = html.match(/<meta property="og:image" content="([^"]+)">/)[1];
+    titles.add(title); descs.add(desc); ogs.add(og);
+    assert.ok(title.includes(c.name.slice(0, 4)) && desc.includes(c.name), c.slug);
+    assert.ok(og.endsWith(`/og/course-${c.slug}.png`), c.slug + " og " + og);
+    assert.ok(sm.includes(`<loc>${BASE}/course/${c.slug}</loc>`), c.slug + " in sitemap");
+  }
+  assert.equal(titles.size, 52, "unique titles");
+  assert.equal(descs.size, 52, "unique descriptions");
+  assert.equal(ogs.size, 52, "unique og:image");
+});
+await t("v1.2.2 docs: README embeds screenshots at the top, lists real genrank.com/api/v2 paths, cron cache flow and /course/{slug} routes", () => {
+  const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
+  const head = readme.slice(0, 6000);
+  assert.ok(head.includes("![") && head.includes("docs/screenshots/slope-v122-"), "screenshot gallery near the top");
+  for (const s of ["https://www.genrank.com/api/v2/runs", "https://www.genrank.com/api/v2/categories/places-travel-mountains/rankings", "https://www.genrank.com/api/v2/questions/", "https://www.genrank.com/api/v2/entities/", "genrank-live-v1", "runScheduledCheck", "/course/{slug}", "docs/QA-v1.2.2.md"]) assert.ok(readme.includes(s), s);
 });
 
 console.log(`\n${passed}/${passed + failures.length} passed`);

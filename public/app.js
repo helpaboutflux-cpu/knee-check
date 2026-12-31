@@ -1,4 +1,4 @@
-/* Slope (슬로프) v1.1.0 — client interactivity (progressive enhancement; every page works without JS). */
+/* Slope (슬로프) v1.2.2 — client interactivity (progressive enhancement; every page works without JS). */
 (function () {
   "use strict";
   var dataEl = document.getElementById("slope-data");
@@ -797,15 +797,22 @@
     });
   }
 
+  function aiVsCardHtml(c) {
+    var hot = (Number(c.down) || 0) >= 12;
+    return '<div class="ai-vs" data-slug="' + esc(c.slug) + '" data-ai-kind="' + esc(c.aiKind || "desc") + '">' +
+      '<div class="ai-vs-ai"><span class="ai-vs-k">AI 평가</span><p class="ai-vs-q">“' + esc(c.aiQ || "") + '”</p><span class="ai-vs-src">' + esc(c.aiSrc || "") + ' · ' + (c.aiKind === "answer" ? "AI 답변 원문" : "GenRank AI 설명") + (c.week ? " · " + esc(c.week) : "") + '</span></div>' +
+      '<div class="ai-vs-real"><span class="ai-vs-k">실제 경사</span><p class="ai-vs-n"><strong class="' + (hot ? "is-hot" : "is-safe") + '">−' + fx(c.down) + '%</strong><span class="ai-vs-dot">·</span><strong>×' + fx(c.ratio) + '배</strong></p><a class="ai-vs-ev" href="' + esc(c.gr || "") + '" target="_blank" rel="noopener" title="' + esc(c.entity || "") + ' GenRank.com 원문">GenRank 근거</a></div></div>';
+  }
+
   function recCardHtml(c, calc) {
     var cat = classOf(Number(c.down) || 0);
     var catLabel = cat === "safe" ? "무릎 안전" : cat === "care" ? "주의 필요" : "도전 코스";
     var st = courseStatusOf(c, calc);
-    var down = Number(c.down) || 0;
     return '<article class="ccard" data-slug="' + esc(c.slug) + '">' +
       '<div class="ccard-top"><h3 class="ccard-title"><a href="/course/' + encodeURIComponent(c.slug) + '">' + esc(c.name) + '</a></h3><span class="ccard-spark">' + cardSpark(c) + '</span></div>' +
       '<div class="ccard-tags"><span class="tag tag-' + cat + '"><i aria-hidden="true"></i>' + catLabel + '</span><span class="ccard-sep">·</span><span class="ccard-sub">하산 ' + fx(c.dist) + 'km · ' + esc(c.region) + '</span><span class="ccard-sep">·</span><span class="ccard-wx wx-' + esc(c.wx || "unknown") + '"><i aria-hidden="true"></i>' + esc(c.wxShort || "날씨 확인 중") + '</span><span class="ccard-sep">·</span><span class="ccard-lv lv-' + st.key + '">' + st.label + '</span></div>' +
-      '<dl class="ccard-metrics"><div><dt>평균 경사도</dt><dd>' + fx(c.avg) + '%</dd></div><div><dt>최대 경사</dt><dd class="' + (down >= 12 ? "is-hot" : "is-safe") + '">' + (down < 0.05 ? "0.0" : fx(down)) + '%</dd></div><div class="ccard-ratio"><dt>무릎 하중</dt><dd>' + fx(c.ratio) + '배</dd></div></dl>' +
+      '<dl class="ccard-metrics ccard-metrics-slim"><div><dt>평균 경사도</dt><dd>' + fx(c.avg) + '%</dd></div><div><dt>하산 거리</dt><dd>' + fx(c.dist) + 'km</dd></div><div><dt>' + (c.oneway ? "편도" : "왕복") + ' 예상</dt><dd>' + etaText(c.rt) + '</dd></div></dl>' +
+      aiVsCardHtml(c) +
       '<div class="ccard-foot"><span class="ccard-rank"><a href="' + esc(c.gr || "") + '" target="_blank" rel="noopener">GenRank ' + c.rank + '위</a>' + (c.week ? ' <span class="ccard-week">· ' + esc(c.week) + '</span>' : '') + '</span></div></article>';
   }
 
